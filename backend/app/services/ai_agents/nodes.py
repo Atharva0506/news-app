@@ -8,6 +8,7 @@ from langchain_core.output_parsers import JsonOutputParser
 from langchain_core.prompts import ChatPromptTemplate
 
 from app.services.ai_agents.llm_manager import llm_manager
+from app.services.ai_agents.prompts import UNTRUSTED_DATA_RULES, article_block
 from app.services.ai_agents.state import AgentState
 
 logger = logging.getLogger(__name__)
@@ -17,11 +18,19 @@ class IncompleteOutput(Exception):
     """The model answered, but without the fields this node needs."""
 
 
+def _prompt(instructions: str) -> ChatPromptTemplate:
+    """Instructions as the system message; the article only ever as a value."""
+    return ChatPromptTemplate.from_messages([
+        ("system", instructions.strip() + "\n\n" + UNTRUSTED_DATA_RULES),
+        ("human", "{article}"),
+    ])
+
+
 async def _ask(node: str, prompt: ChatPromptTemplate, state: AgentState, required: Iterable[str]) -> Dict[str, Any]:
     result = await llm_manager.invoke(
         prompt,
         JsonOutputParser(),
-        {"title": state["title"], "content": state["content"]},
+        {"article": article_block(state.get("title"), state.get("content"))},
         node=node,
     )
     if not isinstance(result, dict) or any(result.get(k) is None for k in required):
@@ -38,15 +47,10 @@ async def collector_node(state: AgentState) -> Dict[str, Any]:
     """
     Filters low quality content.
     """
-    prompt = ChatPromptTemplate.from_template(
-        """
-        Analyze the following news article content for quality and relevance.
-        Return a JSON with "quality_score" (0.0 to 1.0) and "reason".
-        
-        Title: {title}
-        Content: {content}
-        """
-    )
+    prompt = _prompt("""
+Rate the news article in the <article> tags for quality and relevance.
+Return only JSON with "quality_score" (0.0 to 1.0) and "reason".
+""")
     try:
         result = await _ask("collector", prompt, state, ["quality_score"])
         return {"quality_score": float(result["quality_score"])}
@@ -57,18 +61,13 @@ async def classifier_node(state: AgentState) -> Dict[str, Any]:
     """
     Classifies category, sentiment, and tags.
     """
-    prompt = ChatPromptTemplate.from_template(
-        """
-        Classify this news article.
-        Return JSON with:
-        - "category": (Technology, Finance, Politics, Sports, Entertainment, Health, Science, World)
-        - "sentiment": (Positive, Negative, Neutral)
-        - "tags": [list of 3-5 keywords]
-        
-        Title: {title}
-        Content: {content}
-        """
-    )
+    prompt = _prompt("""
+Classify the news article in the <article> tags.
+Return only JSON with:
+- "category": one of Technology, Finance, Politics, Sports, Entertainment, Health, Science, World
+- "sentiment": one of Positive, Negative, Neutral
+- "tags": a list of 3-5 keywords
+""")
     try:
         result = await _ask("classifier", prompt, state, ["category", "sentiment"])
         return {
@@ -83,17 +82,12 @@ async def summarizer_node(state: AgentState) -> Dict[str, Any]:
     """
     Generates summaries.
     """
-    prompt = ChatPromptTemplate.from_template(
-        """
-        Summarize this article.
-        Return JSON with:
-        - "summary_short": 2 sentence summary
-        - "summary_detail": 2 paragraph detailed summary
-        
-        Title: {title}
-        Content: {content}
-        """
-    )
+    prompt = _prompt("""
+Summarize the news article in the <article> tags.
+Return only JSON with:
+- "summary_short": a 2 sentence summary
+- "summary_detail": a 2 paragraph detailed summary
+""")
     try:
         result = await _ask("summarizer", prompt, state, ["summary_short", "summary_detail"])
         return {"summary_short": result["summary_short"], "summary_detail": result["summary_detail"]}
@@ -110,17 +104,12 @@ async def bias_node(state: AgentState) -> Dict[str, Any]:
     if not state.get("is_premium"):
         return {"bias_score": None, "bias_explanation": "Premium feature"}
 
-    prompt = ChatPromptTemplate.from_template(
-        """
-        Analyze the political or sensational bias of this article.
-        Return JSON with:
-        - "bias_score": 0.0 (Neutral) to 1.0 (Highly Biased)
-        - "bias_explanation": Brief explanation of the bias
-        
-        Title: {title}
-        Content: {content}
-        """
-    )
+    prompt = _prompt("""
+Analyze the political or sensational bias of the news article in the <article> tags.
+Return only JSON with:
+- "bias_score": 0.0 (neutral) to 1.0 (highly biased)
+- "bias_explanation": a brief explanation of the bias
+""")
     try:
         result = await _ask("bias", prompt, state, ["bias_score", "bias_explanation"])
         return {"bias_score": float(result["bias_score"]), "bias_explanation": result["bias_explanation"]}

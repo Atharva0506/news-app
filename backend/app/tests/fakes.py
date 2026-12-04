@@ -10,6 +10,10 @@ class FakeLLM:
     def __init__(self, mode="ok", text="hello", usage=(7, 3)):
         self.mode, self.text, self.usage = mode, text, usage
         self.calls = 0
+        self.seen = []  # the messages of every call, as sent to the model
+
+    def _capture(self, messages):
+        self.seen.append(messages.to_messages() if hasattr(messages, "to_messages") else list(messages))
 
     def _usage(self):
         return {"input_tokens": self.usage[0], "output_tokens": self.usage[1],
@@ -25,11 +29,13 @@ class FakeLLM:
 
     async def ainvoke(self, messages):
         self.calls += 1
+        self._capture(messages)
         await self._fail_or_wait()
         return AIMessage(content=self.text, usage_metadata=self._usage())
 
     async def astream(self, messages):
         self.calls += 1
+        self._capture(messages)
         await self._fail_or_wait()
         yield AIMessageChunk(content=self.text[:2])
         if self.mode == "break_mid_stream":

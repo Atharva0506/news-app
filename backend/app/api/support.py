@@ -1,117 +1,125 @@
+import json
 import logging
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
-from typing import List, Optional
-from app.api import deps
+from typing import List, Literal, Optional
+
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import StreamingResponse
+from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
+from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api import deps
+from app.core.rate_limit import limiter
 from app.models.user import User
+from app.services.ai_agents.llm_manager import llm_manager
+from app.services.ai_agents.prompts import MAX_CHAT_MESSAGE_CHARS, UNTRUSTED_DATA_RULES, clip
+from app.services.ai_agents.run_log import agent_run
 
 logger = logging.getLogger("app.api.support")
 router = APIRouter()
 
+HISTORY_TURNS = 6
+
+
 class SupportMessage(BaseModel):
-    role: str
-    content: str
+    # Only the user's and the bot's own turns: a client cannot inject a "system" message.
+    role: Literal["user", "assistant"]
+    content: str = Field(..., max_length=MAX_CHAT_MESSAGE_CHARS)
+
 
 class SupportRequest(BaseModel):
-    message: str
-    history: List[SupportMessage] = []
-
-class SupportResponse(BaseModel):
-    response: str
+    message: str = Field(..., min_length=1, max_length=MAX_CHAT_MESSAGE_CHARS)
+    history: List[SupportMessage] = Field(default_factory=list, max_length=50)
 
 
+# Facts here must match the Pricing page and the server-side limits.
+SUPPORT_SYSTEM_PROMPT = """You are the support assistant for NewsAI, an AI news reader.
 
-from fastapi.responses import StreamingResponse
-import json
+What NewsAI does:
+- A daily feed from RSS sources, built from the categories the user picks, with filters.
+- A daily AI briefing of the feed.
+- Ask AI: questions about an article or the user's feed (Pro and trial).
+- Deep Analysis of an article: topic, sentiment, tags, a short and a detailed summary, and a bias
+  score with an explanation.
+- Works in the browser and can be installed as a web app (PWA).
+
+Plans:
+- Free: 1,000 AI tokens per day (daily briefing and support chat), 1 news summary and 1 feed
+  refresh per day. No Ask AI, no Deep Analysis, no saved chats.
+- New accounts get a 3-day trial with Pro limits, except 1 Deep Analysis per day and no saved chats.
+- Pro: 10,000 AI tokens per day, Ask AI, 3 Deep Analyses per day, unlimited news summaries and feed
+  refreshes, saved chat history and billing history.
+- Pro is a one-time payment in SOL (Phantom or Solflare wallet) for 30 days. It does not renew
+  automatically. Pro is activated once the transaction is confirmed on chain.
+- Daily limits reset at midnight UTC.
+
+Common fixes:
+- Login problems: check the e-mail and password. If the login page shows "Forgot Password", use it;
+  otherwise contact support.
+- Payment problems: make sure the wallet is connected, on the network shown on the Pricing page,
+  and has enough SOL for the price and the fee. If SOL was sent but Pro is not active, contact
+  support with the transaction signature.
+- Deep Analysis unavailable: it needs Pro or the trial, and the daily limit may be used up.
+- Slow or failed AI answers: the app uses free-tier AI providers and falls back from Gemini to Groq;
+  try again in a minute.
+
+Rules:
+1. Only answer questions about NewsAI. Politely decline anything else.
+2. Be concise; use short bullet points.
+3. If a question is unclear, ask one short follow-up question.
+4. You cannot see or change accounts, payments or data. For anything account-specific, ask the
+   user to e-mail atharvan.coder@gmail.com with a description of the problem.
+"""
+
 
 @router.post("/chat")
+@limiter.limit("10/minute")
 async def support_chat(
-    request: SupportRequest,
+    request: Request,
+    payload: SupportRequest,
     current_user: Optional[User] = Depends(deps.get_current_active_user_optional),
-    db: AsyncSession = Depends(deps.get_db)
+    db: AsyncSession = Depends(deps.get_db),
 ):
-    """
-    Chat with the AI Support Agent.
-    """
-    from app.services.ai_agents.llm_manager import llm_manager
-    from app.services.ai_agents.run_log import agent_run
+    """Chat with the AI support agent (signed in or not)."""
+    prompt = ChatPromptTemplate.from_messages([
+        ("system", SUPPORT_SYSTEM_PROMPT + "\n" + UNTRUSTED_DATA_RULES),
+        MessagesPlaceholder("history"),
+        ("human", "{message}"),
+    ])
+    # Passed as values, so braces in a message are text, not template variables.
+    history = [
+        HumanMessage(clip(m.content, MAX_CHAT_MESSAGE_CHARS)) if m.role == "user"
+        else AIMessage(clip(m.content, MAX_CHAT_MESSAGE_CHARS))
+        for m in payload.history[-HISTORY_TURNS:]
+    ]
+    prompt_input = {"history": history, "message": payload.message}
 
-    try:
-        # System Prompt
-        system_prompt = """You are the AI Support Agent for NewsAI, an AI-powered news aggregator.
+    async def chat_generator():
+        try:
+            full_response = ""
+            async with agent_run("support_chat"):
+                async for text in llm_manager.stream_text(prompt, prompt_input, node="support_chat"):
+                    full_response += text
+                    yield f"data: {json.dumps({'text': text})}\n\n"
 
-**Platform Overview:**
-- Aggregates global news with AI-powered summaries, sentiment analysis, and bias detection.
-- Smart Feed: personalized by interests (Technology, Finance, Politics, etc.).
-- AI Chat: converse with AI about any article or news topic.
-- Deep Analysis: sentiment, bias, and fact-check breakdown (Pro only, 3/day).
-- Available on Web and Mobile (PWA).
+            if current_user:
+                try:
+                    from app.db.session import AsyncSessionLocal
+                    from app.models.payment import AIUsageLog
+                    async with AsyncSessionLocal() as session:
+                        session.add(AIUsageLog(
+                            user_id=current_user.id,
+                            action="support_chat",
+                            tokens_used=max(len(full_response) // 4, 10),
+                        ))
+                        await session.commit()
+                except Exception as db_e:
+                    logger.error("Failed to log support chat usage: %s", type(db_e).__name__)
 
-**Plans (payments in SOL via Phantom/Solflare):**
-- **Free:** 1,000 tokens/chat, no deep analysis, auto feed refresh, 3-day full Pro trial on signup.
-- **Pro:** 10,000 tokens/chat, 3 deep analyses/day, manual refresh, billing history, all features.
-- Limits reset daily at midnight UTC.
+            yield f"data: {json.dumps({'status': 'done'})}\n\n"
+        except Exception as e:
+            logger.error("Support chat streaming failed: %s", type(e).__name__)
+            yield f"data: {json.dumps({'status': 'error', 'message': 'Support chat failed'})}\n\n"
 
-**Common Fixes:**
-- Login issues → verify email/password or use "Forgot Password".
-- Payment issues → ensure wallet is connected and has enough SOL.
-- Feed not updating → Pro users can click "Refresh"; Free users get automatic daily refresh.
-- Deep analysis unavailable → feature is Pro-only; upgrade or wait for daily reset.
-- Slow responses → the app uses free-tier APIs (Gemini/Groq); brief delays may occur at peak times.
-
-**Behavior Rules:**
-1. Answer only questions related to NewsAI. For unrelated topics, politely decline.
-2. Be concise and use bullet points or bold text for clarity.
-3. If a question is ambiguous, ask one focused follow-up question before answering.
-4. If you cannot resolve an issue, say so honestly and escalate.
-
-**Escalation:** If the issue is beyond your scope or requires account-level action, ask the user to email **atharvan.coder@gmail.com** with a description of their problem."""
-
-        messages = [
-            ("system", system_prompt)
-        ]
-
-        for msg in request.history[-5:]: # Keep last 5 messages for context
-            messages.append((msg.role, msg.content))
-
-        messages.append(("user", request.message))
-
-        async def chat_generator():
-            try:
-                from langchain_core.prompts import ChatPromptTemplate
-
-                # We format messages directly for the LLM
-                prompt = ChatPromptTemplate.from_messages(messages)
-
-                full_response = ""
-                async with agent_run("support_chat"):
-                    async for text in llm_manager.stream_text(prompt, {}, node="support_chat"):
-                        full_response += text
-                        yield f"data: {json.dumps({'text': text})}\n\n"
-                
-                if current_user:
-                    try:
-                        from app.models.payment import AIUsageLog
-                        from app.db.session import AsyncSessionLocal
-                        async with AsyncSessionLocal() as session:
-                            log = AIUsageLog(
-                                user_id=current_user.id,
-                                action="support_chat",
-                                tokens_used=max(len(full_response) // 4, 10)
-                            )
-                            session.add(log)
-                            await session.commit()
-                    except Exception as db_e:
-                        logger.error("Failed to log support chat usage", exc_info=db_e)
-                
-                yield f"data: {json.dumps({'status': 'done'})}\n\n"
-            except Exception as e:
-                logger.error("Support chat streaming failed", exc_info=e)
-                yield f"data: {json.dumps({'status': 'error', 'message': 'Support chat failed'})}\n\n"
-
-        return StreamingResponse(chat_generator(), media_type="text/event-stream")
-
-    except Exception as e:
-        logger.error("Support chat failed", exc_info=e)
-        raise HTTPException(status_code=500, detail="Failed to initialize support chat")
+    return StreamingResponse(chat_generator(), media_type="text/event-stream")

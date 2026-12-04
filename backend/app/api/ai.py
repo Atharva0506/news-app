@@ -7,7 +7,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy import desc
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.api import deps
 from app.core.config import settings
@@ -18,6 +18,12 @@ from app.models.daily_cache import UserDailyCache
 from app.models.payment import AIUsageLog
 from app.services.ai_agents.graph import news_graph
 from app.services.ai_agents.llm_manager import LLMUnavailableError, llm_manager
+from app.services.ai_agents.prompts import (
+    MAX_CONTEXT_CHARS,
+    MAX_QUESTION_CHARS,
+    UNTRUSTED_DATA_RULES,
+    tagged,
+)
 from app.services.ai_agents.run_log import agent_run
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.output_parsers import StrOutputParser
@@ -27,6 +33,15 @@ logger = logging.getLogger("app.api.ai")
 router = APIRouter()
 
 REPORT_HEADER = "**Deep Analysis Report**\n\n"
+
+ASK_SYSTEM_PROMPT = """You are the AI news assistant for NewsAI.
+The <context> tags hold either the article the user selected or headlines from the user's own feed.
+The <question> tags hold the user's question.
+
+- If the context is a selected article, answer strictly from that article.
+- If the context is the user's feed, answer from it when it covers the question. Otherwise give a
+  short general answer and say the topic was not in their current feed.
+- Be clear and well structured. Use Markdown text formatting only."""
 
 
 def _report_markdown(data: dict) -> str:
@@ -174,9 +189,10 @@ async def process_article(
 
 
 class AskRequest(BaseModel):
-    question: str
-    article_id: Optional[str] = None
-    context: Optional[str] = ""
+    question: str = Field(..., min_length=1, max_length=MAX_QUESTION_CHARS)
+    article_id: Optional[str] = Field(None, max_length=128)
+    # The selected article's text; longer input is cut down in the prompt.
+    context: Optional[str] = Field("", max_length=100_000)
 
 @router.post("/ask")
 async def ask_ai(
@@ -238,31 +254,20 @@ async def ask_ai(
                 desc = desc[:400] + "..."
             context_text += f"- Title: {title}\n  Summary: {desc}\n\n"
 
-    prompt = ChatPromptTemplate.from_template(
-        """You are a helpful and knowledgeable AI news assistant for NewsAI.
-You have access to the user's current news feed as context.
-
-When the user asks about news, current events, or general knowledge topics:
-- Answer based on the provided context if relevant articles exist.
-- If the context doesn't cover their exact question but you have general knowledge, provide a helpful answer and mention that the specific topic wasn't in their current feed.
-- Provide insightful, well-structured responses.
-
-When the user asks about a specific article they've selected:
-- Answer strictly based on the article's content.
-
-Context:
-{context}
-
-Question: {question}"""
-    )
+    prompt = ChatPromptTemplate.from_messages([
+        ("system", ASK_SYSTEM_PROMPT + "\n\n" + UNTRUSTED_DATA_RULES),
+        ("human", "{context}\n{question}"),
+    ])
+    prompt_input = {
+        "context": tagged("context", context_text, MAX_CONTEXT_CHARS),
+        "question": tagged("question", request.question, MAX_QUESTION_CHARS),
+    }
     
     async def ask_generator():
         try:
             full_content = ""
             async with agent_run("ask", article_id=request.article_id):
-                async for text in llm_manager.stream_text(
-                    prompt, {"context": context_text, "question": request.question}, node="ask"
-                ):
+                async for text in llm_manager.stream_text(prompt, prompt_input, node="ask"):
                     full_content += text
                     yield f"data: {json.dumps({'text': text})}\n\n"
             
@@ -391,11 +396,15 @@ async def summarize_feed(
         if not articles:
             return {"summary": "No news in your feed yet. Try refreshing your feed first."}
 
-        combined_content = "\n\n".join([f"Title: {a.title}\nSummary: {a.description}" for a in articles[:6]])
+        headlines = "\n\n".join(f"Title: {a.title}\nSummary: {a.description}" for a in articles[:6])
+        combined_content = tagged("news", headlines, MAX_CONTEXT_CHARS)
 
-        prompt = ChatPromptTemplate.from_template(
-            "Summarize the following latest news highlights into a single cohesive daily briefing paragraph (3-5 sentences).\n\nNews:\n{news}"
-        )
+        prompt = ChatPromptTemplate.from_messages([
+            ("system",
+             "Summarize the latest news highlights in the <news> tags into a single cohesive "
+             "daily briefing paragraph (3-5 sentences).\n\n" + UNTRUSTED_DATA_RULES),
+            ("human", "{news}"),
+        ])
 
         async def summary_generator():
             try:
@@ -485,7 +494,9 @@ def handle_ai_error(e: Exception) -> tuple[int, dict]:
             "error_code": "AI_SAFETY_FILTER",
             "message": "Content flagged by safety filters."
          }
+    # Never echo the exception: it can carry provider URLs, request ids or internals.
+    logger.error("AI request failed: %s", type(e).__name__)
     return 503, {
         "error_code": "AI_SERVICE_ERROR",
-        "message": f"AI Error: {msg}"
+        "message": "The AI service is unavailable. Please try again."
     }
