@@ -14,7 +14,8 @@ from app.core.rate_limit import limiter
 from app.models.user import User
 from app.services.ai_agents.llm_manager import llm_manager
 from app.services.ai_agents.prompts import MAX_CHAT_MESSAGE_CHARS, UNTRUSTED_DATA_RULES, clip
-from app.services.ai_agents.run_log import agent_run
+from app.core.plan_checker import assert_token_budget
+from app.services.ai_agents.run_log import agent_run, metered_tokens
 
 logger = logging.getLogger("app.api.support")
 router = APIRouter()
@@ -82,6 +83,8 @@ async def support_chat(
     db: AsyncSession = Depends(deps.get_db),
 ):
     """Chat with the AI support agent (signed in or not)."""
+    if current_user:
+        await assert_token_budget(current_user, db)
     prompt = ChatPromptTemplate.from_messages([
         ("system", SUPPORT_SYSTEM_PROMPT + "\n" + UNTRUSTED_DATA_RULES),
         MessagesPlaceholder("history"),
@@ -98,7 +101,7 @@ async def support_chat(
     async def chat_generator():
         try:
             full_response = ""
-            async with agent_run("support_chat"):
+            async with agent_run("support_chat") as run:
                 async for text in llm_manager.stream_text(prompt, prompt_input, node="support_chat"):
                     full_response += text
                     yield f"data: {json.dumps({'text': text})}\n\n"
@@ -111,7 +114,7 @@ async def support_chat(
                         session.add(AIUsageLog(
                             user_id=current_user.id,
                             action="support_chat",
-                            tokens_used=max(len(full_response) // 4, 10),
+                            tokens_used=metered_tokens(run, full_response),
                         ))
                         await session.commit()
                 except Exception as db_e:

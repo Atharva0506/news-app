@@ -31,6 +31,14 @@ async def agent_run(endpoint: str, article_id: Optional[str] = None, budget_seco
                 task.add_done_callback(_pending.discard)
 
 
+def metered_tokens(request: LLMRequest, text: str) -> int:
+    """Tokens charged to the user's daily allowance: what the model generated.
+
+    Uses the provider's count when it reports one, else ~4 characters per token.
+    """
+    return request.output_tokens() or max(len(text) // 4, 10)
+
+
 async def flush() -> None:
     """Wait for pending log writes (tests and shutdown)."""
     if _pending:

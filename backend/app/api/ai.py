@@ -24,10 +24,14 @@ from app.services.ai_agents.prompts import (
     UNTRUSTED_DATA_RULES,
     tagged,
 )
-from app.services.ai_agents.run_log import agent_run
+from app.services.ai_agents.run_log import agent_run, metered_tokens
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.output_parsers import StrOutputParser
-from app.core.plan_checker import assert_deep_analysis_access, increment_deep_analysis_usage
+from app.core.plan_checker import (
+    assert_deep_analysis_access,
+    assert_token_budget,
+    increment_deep_analysis_usage,
+)
 
 logger = logging.getLogger("app.api.ai")
 router = APIRouter()
@@ -202,6 +206,7 @@ async def ask_ai(
 ) -> Any:
     if current_user.plan_type == "free" and not current_user.is_premium:
          raise HTTPException(status_code=403, detail="Upgrade to Pro to use AI Q&A.")
+    await assert_token_budget(current_user, db)
 
     context_text = request.context
 
@@ -266,7 +271,7 @@ async def ask_ai(
     async def ask_generator():
         try:
             full_content = ""
-            async with agent_run("ask", article_id=request.article_id):
+            async with agent_run("ask", article_id=request.article_id) as run:
                 async for text in llm_manager.stream_text(prompt, prompt_input, node="ask"):
                     full_content += text
                     yield f"data: {json.dumps({'text': text})}\n\n"
@@ -278,7 +283,7 @@ async def ask_ai(
                     log = AIUsageLog(
                         user_id=current_user.id,
                         action="ask_ai",
-                        tokens_used=max(len(full_content) // 4, 10)
+                        tokens_used=metered_tokens(run, full_content)
                     )
                     session.add(log)
                     await session.commit()
@@ -381,6 +386,8 @@ async def summarize_feed(
         
         return StreamingResponse(mock_generator(), media_type="text/event-stream")
 
+    await assert_token_budget(current_user, db)
+
     from app.services.providers.aggregator import news_aggregator
 
     prefs = await db.execute(select(UserPreference).where(UserPreference.user_id == current_user.id))
@@ -409,7 +416,7 @@ async def summarize_feed(
         async def summary_generator():
             try:
                 full_summary = ""
-                async with agent_run("feed_summary"):
+                async with agent_run("feed_summary") as run:
                     async for text in llm_manager.stream_text(
                         prompt, {"news": combined_content}, node="feed_summary"
                     ):
@@ -423,7 +430,7 @@ async def summarize_feed(
                         log = AIUsageLog(
                             user_id=current_user.id,
                             action="feed_summary",
-                            tokens_used=max(len(full_summary) // 4, 10)
+                            tokens_used=metered_tokens(run, full_summary)
                         )
                         session.add(log)
                         

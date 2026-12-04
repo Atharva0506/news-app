@@ -314,7 +314,12 @@ async def read_user_usage(
     from sqlalchemy import func
     from app.models.payment import AIUsageLog
     from datetime import datetime, timedelta, timezone
-    from app.core.plan_checker import check_trial_expiration, _get_deep_analysis_limit
+    from app.core.plan_checker import (
+        _get_deep_analysis_limit,
+        check_trial_expiration,
+        daily_token_limit,
+        tokens_used_today,
+    )
 
     # Ensure trial status is up to date
     current_user = await check_trial_expiration(current_user, db)
@@ -327,14 +332,8 @@ async def read_user_usage(
     )
     total_tokens = result.scalar() or 0
 
-    # Daily tokens (last 24h)
-    yesterday = datetime.utcnow() - timedelta(days=1)
-    result_daily = await db.execute(
-        select(func.sum(AIUsageLog.tokens_used))
-        .where(AIUsageLog.user_id == current_user.id)
-        .where(AIUsageLog.created_at >= yesterday)
-    )
-    daily_tokens = result_daily.scalar() or 0
+    # Today's tokens (since midnight UTC, the same window the limit uses)
+    daily_tokens = await tokens_used_today(current_user, db)
 
     # Request count (total interactions)
     result_count = await db.execute(
@@ -344,13 +343,7 @@ async def read_user_usage(
 
     today = datetime.now(timezone.utc).date()
 
-    # Token limits per plan
-    if plan == "pro":
-        limit_daily = 10000
-    elif plan == "trial":
-        limit_daily = 10000
-    else:
-        limit_daily = 1000
+    limit_daily = daily_token_limit(plan)
 
     # News/summary refresh availability
     if plan == "pro":

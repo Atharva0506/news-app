@@ -61,6 +61,9 @@ class LLMRequest:
     def remaining(self) -> float:
         return self.deadline - time.monotonic()
 
+    def output_tokens(self) -> int:
+        return sum(c.output_tokens or 0 for c in self.calls)
+
 
 _current_request: contextvars.ContextVar[Optional[LLMRequest]] = contextvars.ContextVar(
     "llm_request", default=None
