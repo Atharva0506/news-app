@@ -12,32 +12,32 @@ const features = [
   {
     icon: Sparkles,
     title: "AI-Powered Summaries",
-    description: "Get concise, accurate summaries of any news article in seconds. Our AI distills complex stories into digestible insights.",
+    description: "Short and detailed summaries of any article in your feed, plus a daily AI briefing of your top stories.",
   },
   {
     icon: Scale,
     title: "Bias Detection",
-    description: "Understand the political lean and potential bias in every article. Make informed decisions with full transparency.",
+    description: "A bias score and a short explanation of the political or sensational slant of an article, as part of Deep Analysis.",
   },
   {
     icon: Users,
-    title: "Multi-Agent Analysis",
-    description: "Multiple AI agents analyze each story from different perspectives, giving you a 360° view of every topic.",
+    title: "Multi-Step Agent Pipeline",
+    description: "A LangGraph pipeline checks article quality, classifies topic and sentiment, summarizes, then analyzes bias.",
   },
   {
     icon: Zap,
-    title: "Real-time Updates",
-    description: "Stay ahead with instant notifications on breaking news and trending topics that matter to you.",
+    title: "Fresh Sources",
+    description: "Headlines pulled from RSS feeds such as BBC, NPR, TechCrunch, Ars Technica and The Verge, deduplicated and sorted by time.",
   },
   {
     icon: MessageSquare,
     title: "Ask AI Anything",
-    description: "Have questions about an article? Ask our AI assistant for deeper context, related stories, or fact-checks.",
+    description: "Ask questions about an article or your feed. The article text or your current feed is used as context.",
   },
   {
     icon: TrendingUp,
     title: "Personalized Feed",
-    description: "Your news feed learns from your interests. The more you use it, the smarter it gets at surfacing relevant content.",
+    description: "Pick the categories you care about and your daily feed is built from them, with category, sentiment and keyword filters.",
   },
 ];
 
