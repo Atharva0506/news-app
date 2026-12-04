@@ -10,7 +10,7 @@ import {
 import { useAuth } from "@/context/AuthContext";
 import { api, API_URL } from "@/lib/api";
 import { toast } from "sonner";
-import ReactMarkdown from "react-markdown";
+import { SafeMarkdown } from "@/components/SafeMarkdown";
 
 const isSameDay = (d1?: string) => {
   if (!d1) return false;
@@ -162,7 +162,7 @@ export function FeedSummary() {
         {loading ? (
           <span className="animate-pulse-soft">Refreshing...</span>
         ) : (
-          <ReactMarkdown>{summary || ""}</ReactMarkdown>
+          <SafeMarkdown>{summary || ""}</SafeMarkdown>
         )}
       </div>
     </div>

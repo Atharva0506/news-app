@@ -5,7 +5,7 @@ import { Input } from "@/components/ui/input";
 import { api, API_URL } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
 import { motion, AnimatePresence } from "framer-motion";
-import ReactMarkdown from "react-markdown";
+import { SafeMarkdown } from "@/components/SafeMarkdown";
 import { toast } from "sonner";
 
 interface Message {
@@ -153,7 +153,7 @@ export function SupportChat() {
                                         }`}>
                                         {msg.role === "ai" ? (
                                             <div className="prose prose-sm dark:prose-invert max-w-none">
-                                                <ReactMarkdown>{msg.content}</ReactMarkdown>
+                                                <SafeMarkdown>{msg.content}</SafeMarkdown>
                                             </div>
                                         ) : (
                                             msg.content

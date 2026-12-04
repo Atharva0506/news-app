@@ -8,7 +8,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { useAuth } from "@/context/AuthContext";
 import { api, API_URL } from "@/lib/api";
 import { toast } from "sonner";
-import ReactMarkdown from "react-markdown";
+import { SafeMarkdown } from "@/components/SafeMarkdown";
 import { ShareModal } from "@/components/dashboard/ShareModal";
 
 interface Article {
@@ -531,7 +531,7 @@ export function AiChatPanel({
                       }`}
                   >
                     <div className="prose prose-sm dark:prose-invert max-w-none [&>*:first-child]:mt-0 [&>*:last-child]:mb-0">
-                      <ReactMarkdown>{msg.content}</ReactMarkdown>
+                      <SafeMarkdown>{msg.content}</SafeMarkdown>
                     </div>
                   </div>
                 </div>

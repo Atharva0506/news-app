@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
 import { Copy, Check, Link2, Sparkles, User as UserIcon } from "lucide-react";
 import { useState } from "react";
-import ReactMarkdown from "react-markdown";
+import { SafeMarkdown } from "@/components/SafeMarkdown";
 
 // Brand SVG icons
 function XIcon({ className }: { className?: string }) {
@@ -132,7 +132,7 @@ export function ShareModal({ open, onOpenChange, shareUrl, title, messages = [] 
                       {msg.role === "ai" ? "NewsAI" : "You"}
                     </p>
                     <div className="text-xs text-foreground/80 line-clamp-3 prose prose-sm dark:prose-invert max-w-none [&>*]:m-0 [&>*]:leading-relaxed">
-                      <ReactMarkdown>{msg.content}</ReactMarkdown>
+                      <SafeMarkdown>{msg.content}</SafeMarkdown>
                     </div>
                   </div>
                 </div>
