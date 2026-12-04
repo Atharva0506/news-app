@@ -69,7 +69,6 @@ jobs:
         run: |
           pip install --upgrade pip
           pip install -r requirements.txt
-          pip install pytest-asyncio
 
       - name: Lint with Ruff
         run: ruff check app/ --output-format=github
@@ -83,7 +82,6 @@ jobs:
             --cov=app \
             --cov-report=term-missing \
             -v
-        continue-on-error: true
 
   # ──────────────────────────────────────────────
   # Frontend: Lint + Type Check + Build (React / Vite)
