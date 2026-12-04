@@ -11,12 +11,12 @@ from pydantic import BaseModel, Field
 
 from app.api import deps
 from app.core.config import settings
-from app.core.cache import cache
 from app.models.user import User
 from app.models.news import UserPreference
 from app.models.daily_cache import UserDailyCache
 from app.models.payment import AIUsageLog
 from app.services.ai_agents.graph import news_graph
+from app.services.analysis_cache import content_hash, get_analysis, save_analysis
 from app.services.ai_agents.llm_manager import LLMUnavailableError, llm_manager
 from app.services.ai_agents.prompts import (
     MAX_CONTEXT_CHARS,
@@ -83,10 +83,11 @@ async def process_article(
     # Taken now, so parallel requests cannot exceed the daily limit.
     await reserve_deep_analysis(current_user, db)
 
-    # Check cache first — avoid re-analyzing the same article
-    cache_key = f"analysis:{article.id}"
-    cached_result = await cache.get(cache_key)
+    # Same title and text analysed before (by anyone): reuse the stored result.
+    cache_key = content_hash(article.title, article.content or article.description)
+    cached_result = await get_analysis(db, cache_key)
     if cached_result:
+        cached_result["id"] = article.id
         logger.info("Cache HIT for article %s", article.id)
         # A cached analysis still counts as one of today's analyses (reserved above).
 
@@ -161,9 +162,9 @@ async def process_article(
                 "degraded_steps": degraded_steps,
             }
 
-            # Cache complete results for 24 hours; a partial one is retried next time.
+            # Store complete results only; a partial one is retried next time.
             if not degraded_steps:
-                await cache.set(cache_key, final_data, ttl=86400)
+                await save_analysis(db, cache_key, {k: v for k, v in final_data.items() if k != "id"})
 
             yield f"data: {json.dumps({'status': 'progress', 'agent': 'reporter', 'message': 'Formatting report...'})}\n\n"
             

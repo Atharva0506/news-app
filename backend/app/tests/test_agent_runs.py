@@ -36,7 +36,8 @@ async def _analyse(client, session):
     await set_plan(session, email, "pro")
     article_id = f"art-{uuid.uuid4().hex[:8]}"
     res = await client.post(f"{API}/ai/process", headers=headers, json={
-        "id": article_id, "title": "Title", "content": SECRET_TEXT,
+        # Unique text, so the content-hash cache never answers instead of the pipeline.
+        "id": article_id, "title": "Title", "content": f"{SECRET_TEXT} {article_id}",
     })
     assert res.status_code == 200
     await run_log.flush()

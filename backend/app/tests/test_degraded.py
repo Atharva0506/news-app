@@ -4,7 +4,7 @@ import uuid
 
 from sqlalchemy import select
 
-from app.core.cache import cache
+from app.services.analysis_cache import content_hash, get_analysis
 from app.models.user import User
 from app.services.ai_agents.graph import news_graph
 from app.services.ai_agents.llm_manager import Provider, llm_manager
@@ -56,7 +56,7 @@ async def _process(client, session):
     await set_plan(session, email, "pro")
     article_id = f"art-{uuid.uuid4().hex[:8]}"
     res = await client.post(f"{API}/ai/process", headers=headers, json={
-        "id": article_id, "title": "Title", "content": "Body",
+        "id": article_id, "title": "Title", "content": f"Body {article_id}",  # unique: no cache hit
     })
     assert res.status_code == 200
     complete = next(e for e in _events(res.text) if e.get("status") == "complete")
@@ -72,7 +72,7 @@ async def test_partial_analysis_is_flagged_not_cached_and_not_charged(client, se
     assert article["degraded"] is True
     assert article["degraded_steps"] == ["summarizer", "bias"]
     assert "Partial analysis" in body
-    assert await cache.get(f"analysis:{article_id}") is None
+    assert await get_analysis(session, content_hash("Title", f"Body {article_id}")) is None
     assert user.deep_analysis_count == 0
 
 
@@ -82,7 +82,7 @@ async def test_full_analysis_is_cached_and_charged(client, session, monkeypatch)
 
     assert article["degraded"] is False and article["degraded_steps"] == []
     assert "Partial analysis" not in body
-    assert (await cache.get(f"analysis:{article_id}"))["summary_short"] == "short"
+    assert (await get_analysis(session, content_hash("Title", f"Body {article_id}")))["summary_short"] == "short"
     assert user.deep_analysis_count == 1
 
 
@@ -124,3 +124,29 @@ async def test_deep_analysis_reservation_is_atomic(client, session, test_engine)
     user = (await session.execute(select(User).where(User.email == email))).scalars().one()
     await session.refresh(user)
     assert user.deep_analysis_count == 3
+
+
+async def test_analysis_cache_is_keyed_by_content_not_client_id(client, session, monkeypatch):
+    llm = FakeLLM(text=FULL)
+    only(monkeypatch, llm)
+    title, body = f"Shared {uuid.uuid4().hex[:6]}", "Same text for everyone"
+
+    async def analyse(article_id, content):
+        email, headers = await register_and_login(client)
+        await set_plan(session, email, "pro")
+        res = await client.post(f"{API}/ai/process", headers=headers, json={
+            "id": article_id, "title": title, "content": content,
+        })
+        return next(e for e in _events(res.text) if e.get("status") == "complete")["article"]
+
+    await analyse("feed-id-1", body)
+    calls_after_first = llm.calls
+
+    # Another user, another client-side id, same text: served from the cache.
+    second = await analyse("feed-id-2", body)
+    assert llm.calls == calls_after_first
+    assert second["id"] == "feed-id-2" and second["summary_short"] == "short"
+
+    # Reusing the first id with different text does not return the cached result.
+    await analyse("feed-id-1", "Completely different text")
+    assert llm.calls > calls_after_first
