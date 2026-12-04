@@ -306,41 +306,6 @@ async def ask_ai(
     return StreamingResponse(ask_generator(), media_type="text/event-stream")
 
 
-@router.post("/compare")
-async def compare_articles(
-    articles: List[str] = Body(...),
-    db: AsyncSession = Depends(deps.get_db),
-    current_user: User = Depends(deps.get_current_premium_user)
-) -> Any:
-    if len(articles) < 2:
-        raise HTTPException(status_code=400, detail="Need at least 2 articles to compare")
-
-    combined_text = "\n\n--- Next Article ---\n\n".join(articles)
-
-    prompt = ChatPromptTemplate.from_template(
-        "Compare and contrast the following articles. Highlight key differences and similarities.\n\n{text}"
-    )
-
-    try:
-        async with agent_run("compare"):
-            comparison = await llm_manager.invoke(
-                prompt, StrOutputParser(), {"text": combined_text}, node="compare"
-            )
-    except Exception as e:
-         status_code, detail = handle_ai_error(e)
-         raise HTTPException(status_code=status_code, detail=detail)
-
-    estimated_tokens = len(comparison) // 4
-    log = AIUsageLog(
-        user_id=current_user.id,
-        action="compare",
-        tokens_used=max(estimated_tokens, 100)
-    )
-    db.add(log)
-    await db.commit()
-
-    return {"comparison": comparison}
-
 @router.post("/feed/summary")
 async def summarize_feed(
     refresh: bool = Body(False, embed=True),

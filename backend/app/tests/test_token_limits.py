@@ -76,3 +76,9 @@ async def test_usage_is_metered_from_real_output_tokens(client, session, model):
 
     usage = (await client.get(f"{API}/auth/me/usage", headers=headers)).json()
     assert usage["daily_tokens"] == 3 and usage["limit_daily"] == 10_000
+
+
+async def test_unmetered_compare_endpoint_is_gone(client, session):
+    _, headers = await _user(client, session, "pro")
+    res = await client.post(f"{API}/ai/compare", headers=headers, json=["a", "b"])
+    assert res.status_code == 404
