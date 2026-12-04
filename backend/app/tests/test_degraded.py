@@ -1,0 +1,86 @@
+"""A node whose LLM call fails is marked degraded, and partial results are not cached or charged."""
+import json
+import uuid
+
+from sqlalchemy import select
+
+from app.core.cache import cache
+from app.models.user import User
+from app.services.ai_agents.graph import news_graph
+from app.services.ai_agents.llm_manager import Provider, llm_manager
+from app.tests.conftest import API, register_and_login, set_plan
+from app.tests.fakes import FakeLLM
+
+FULL = json.dumps({
+    "quality_score": 0.9, "category": "Technology", "sentiment": "Neutral", "tags": ["a"],
+    "summary_short": "short", "summary_detail": "detail",
+    "bias_score": 0.1, "bias_explanation": "balanced",
+})
+# Valid JSON, but without the summary and bias fields.
+PARTIAL = json.dumps({"quality_score": 0.9, "category": "Technology", "sentiment": "Neutral"})
+
+STATE = {"article_id": "a", "title": "T", "content": "C", "is_premium": True, "quality_score": 1.0}
+
+
+def only(monkeypatch, llm):
+    monkeypatch.setattr(llm_manager, "providers", [Provider("gemini", "g", llm)])
+
+
+async def test_failed_nodes_are_marked_degraded(monkeypatch):
+    only(monkeypatch, FakeLLM("error"))
+    final = await news_graph.ainvoke(STATE)
+    assert final["degraded"] == ["collector", "classifier", "summarizer", "bias"]
+    assert final["summary_short"] == "Summary unavailable."
+    assert final["bias_score"] is None  # not a fake "neutral" 0.0
+
+
+async def test_incomplete_output_is_degraded_not_silently_defaulted(monkeypatch):
+    only(monkeypatch, FakeLLM(text=PARTIAL))
+    final = await news_graph.ainvoke(STATE)
+    assert final["degraded"] == ["summarizer", "bias"]
+    assert final["category"] == "Technology"
+
+
+async def test_complete_run_has_no_degraded_steps(monkeypatch):
+    only(monkeypatch, FakeLLM(text=FULL))
+    final = await news_graph.ainvoke(STATE)
+    assert final.get("degraded", []) == []
+
+
+def _events(body: str):
+    return [json.loads(line[6:]) for line in body.split("\n\n") if line.startswith("data: ")]
+
+
+async def _process(client, session):
+    email, headers = await register_and_login(client)
+    await set_plan(session, email, "pro")
+    article_id = f"art-{uuid.uuid4().hex[:8]}"
+    res = await client.post(f"{API}/ai/process", headers=headers, json={
+        "id": article_id, "title": "Title", "content": "Body",
+    })
+    assert res.status_code == 200
+    complete = next(e for e in _events(res.text) if e.get("status") == "complete")
+    user = (await session.execute(select(User).where(User.email == email))).scalars().one()
+    await session.refresh(user)
+    return article_id, complete["article"], user, res.text
+
+
+async def test_partial_analysis_is_flagged_not_cached_and_not_charged(client, session, monkeypatch):
+    only(monkeypatch, FakeLLM(text=PARTIAL))
+    article_id, article, user, body = await _process(client, session)
+
+    assert article["degraded"] is True
+    assert article["degraded_steps"] == ["summarizer", "bias"]
+    assert "Partial analysis" in body
+    assert await cache.get(f"analysis:{article_id}") is None
+    assert user.deep_analysis_count == 0
+
+
+async def test_full_analysis_is_cached_and_charged(client, session, monkeypatch):
+    only(monkeypatch, FakeLLM(text=FULL))
+    article_id, article, user, body = await _process(client, session)
+
+    assert article["degraded"] is False and article["degraded_steps"] == []
+    assert "Partial analysis" not in body
+    assert (await cache.get(f"analysis:{article_id}"))["summary_short"] == "short"
+    assert user.deep_analysis_count == 1

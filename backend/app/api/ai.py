@@ -92,10 +92,12 @@ async def process_article(
 
         try:
             accumulated_state = initial_state.copy()
+            degraded_steps: List[str] = []
             async with agent_run("process", article_id=article.id):
                 async for chunk in news_graph.astream(initial_state):
                     for key, val in chunk.items():
                         if isinstance(val, dict):
+                            degraded_steps.extend(val.get("degraded") or [])
                             accumulated_state.update(val)
 
                         agent_name = key
@@ -116,7 +118,9 @@ async def process_article(
                 tokens_used=max(estimated_tokens, 100)
             )
             db.add(log)
-            await increment_deep_analysis_usage(current_user, db)
+            # A partial result does not use up one of the user's daily analyses.
+            if not degraded_steps:
+                await increment_deep_analysis_usage(current_user, db)
             await db.commit()
 
             final_data = {
@@ -126,19 +130,28 @@ async def process_article(
                 "sentiment": accumulated_state.get("sentiment"),
                 "tags": accumulated_state.get("tags"),
                 "bias_score": accumulated_state.get("bias_score"),
-                "bias_explanation": accumulated_state.get("bias_explanation")
+                "bias_explanation": accumulated_state.get("bias_explanation"),
+                "degraded": bool(degraded_steps),
+                "degraded_steps": degraded_steps,
             }
 
-            # Cache the result for 24 hours (analyses don't go stale)
-            await cache.set(cache_key, final_data, ttl=86400)
-            logger.info("Cached analysis for article %s", article.id)
+            # Cache complete results for 24 hours; a partial one is retried next time.
+            if not degraded_steps:
+                await cache.set(cache_key, final_data, ttl=86400)
 
             yield f"data: {json.dumps({'status': 'progress', 'agent': 'reporter', 'message': 'Formatting report...'})}\n\n"
             
             # Optional UX: Stream the report text itself so frontend can show words appearing
             yield f"data: {json.dumps({'text': REPORT_HEADER})}\n\n"
             await asyncio.sleep(0.1)
-            
+
+            if degraded_steps:
+                note = (
+                    f"**Partial analysis:** the {', '.join(degraded_steps)} step(s) could not run, "
+                    "so those parts are placeholders. This did not count toward your daily limit.\n\n"
+                )
+                yield f"data: {json.dumps({'text': note})}\n\n"
+
             report_body = (
                 f"**Summary**: {final_data.get('summary_short', 'N/A')}\\n\\n"
                 f"**Sentiment**: {final_data.get('sentiment', 'Neutral')}\\n"

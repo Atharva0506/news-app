@@ -1,12 +1,38 @@
+"""Pipeline nodes. A node whose LLM call fails returns placeholder values and
+adds its name to ``degraded``, so callers can tell real output from filler.
+The failure itself is logged by the LLM manager (and in agent_runs)."""
 import logging
-from typing import Dict, Any
-from langchain_core.prompts import ChatPromptTemplate
-from langchain_core.output_parsers import JsonOutputParser
+from typing import Any, Dict, Iterable
 
-from app.services.ai_agents.state import AgentState
+from langchain_core.output_parsers import JsonOutputParser
+from langchain_core.prompts import ChatPromptTemplate
+
 from app.services.ai_agents.llm_manager import llm_manager
+from app.services.ai_agents.state import AgentState
 
 logger = logging.getLogger(__name__)
+
+
+class IncompleteOutput(Exception):
+    """The model answered, but without the fields this node needs."""
+
+
+async def _ask(node: str, prompt: ChatPromptTemplate, state: AgentState, required: Iterable[str]) -> Dict[str, Any]:
+    result = await llm_manager.invoke(
+        prompt,
+        JsonOutputParser(),
+        {"title": state["title"], "content": state["content"]},
+        node=node,
+    )
+    if not isinstance(result, dict) or any(result.get(k) is None for k in required):
+        raise IncompleteOutput(node)
+    return result
+
+
+def _degraded(node: str, exc: Exception, fallback: Dict[str, Any]) -> Dict[str, Any]:
+    logger.warning("Node %s degraded (%s); using placeholder output", node, type(exc).__name__)
+    return {**fallback, "degraded": [node]}
+
 
 async def collector_node(state: AgentState) -> Dict[str, Any]:
     """
@@ -22,16 +48,10 @@ async def collector_node(state: AgentState) -> Dict[str, Any]:
         """
     )
     try:
-        result = await llm_manager.invoke(
-            prompt,
-            JsonOutputParser(),
-            {"title": state["title"], "content": state["content"]},
-            node="collector",
-        )
-        return {"quality_score": result.get("quality_score", 0.5)}
+        result = await _ask("collector", prompt, state, ["quality_score"])
+        return {"quality_score": float(result["quality_score"])}
     except Exception as e:
-        logger.error("Collector node failed", exc_info=e)
-        return {"quality_score": 0.5}
+        return _degraded("collector", e, {"quality_score": 0.5})
 
 async def classifier_node(state: AgentState) -> Dict[str, Any]:
     """
@@ -50,20 +70,14 @@ async def classifier_node(state: AgentState) -> Dict[str, Any]:
         """
     )
     try:
-        result = await llm_manager.invoke(
-            prompt,
-            JsonOutputParser(),
-            {"title": state["title"], "content": state["content"]},
-            node="classifier",
-        )
+        result = await _ask("classifier", prompt, state, ["category", "sentiment"])
         return {
-            "category": result.get("category", "General"),
-            "sentiment": result.get("sentiment", "Neutral"),
-            "tags": result.get("tags", [])
+            "category": result["category"],
+            "sentiment": result["sentiment"],
+            "tags": result.get("tags") or [],
         }
     except Exception as e:
-        logger.error("Classifier node failed", exc_info=e)
-        return {"category": "General", "sentiment": "Neutral", "tags": []}
+        return _degraded("classifier", e, {"category": "General", "sentiment": "Neutral", "tags": []})
 
 async def summarizer_node(state: AgentState) -> Dict[str, Any]:
     """
@@ -81,20 +95,13 @@ async def summarizer_node(state: AgentState) -> Dict[str, Any]:
         """
     )
     try:
-        result = await llm_manager.invoke(
-            prompt,
-            JsonOutputParser(),
-            {"title": state["title"], "content": state["content"]},
-            node="summarizer",
-        )
-        return {
-            "summary_short": result.get("summary_short", "Summary unavailable."),
-            "summary_detail": result.get("summary_detail", state.get("content", "")[:500] + "...")
-        }
+        result = await _ask("summarizer", prompt, state, ["summary_short", "summary_detail"])
+        return {"summary_short": result["summary_short"], "summary_detail": result["summary_detail"]}
     except Exception as e:
-        logger.error("Summarizer node failed", exc_info=e)
-        fallback = state.get("content", "")[:200] + "..."
-        return {"summary_short": "Summary unavailable.", "summary_detail": fallback}
+        return _degraded("summarizer", e, {
+            "summary_short": "Summary unavailable.",
+            "summary_detail": "Summary unavailable.",
+        })
 
 async def bias_node(state: AgentState) -> Dict[str, Any]:
     """
@@ -115,16 +122,7 @@ async def bias_node(state: AgentState) -> Dict[str, Any]:
         """
     )
     try:
-        result = await llm_manager.invoke(
-            prompt,
-            JsonOutputParser(),
-            {"title": state["title"], "content": state["content"]},
-            node="bias",
-        )
-        return {
-            "bias_score": result.get("bias_score", 0.0),
-            "bias_explanation": result.get("bias_explanation", "Neutral consideration.")
-        }
+        result = await _ask("bias", prompt, state, ["bias_score", "bias_explanation"])
+        return {"bias_score": float(result["bias_score"]), "bias_explanation": result["bias_explanation"]}
     except Exception as e:
-        logger.error("Bias analysis node failed", exc_info=e)
-        return {"bias_score": 0.0, "bias_explanation": "Analysis unavailable."}
+        return _degraded("bias", e, {"bias_score": None, "bias_explanation": "Analysis unavailable."})

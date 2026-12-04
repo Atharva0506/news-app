@@ -234,7 +234,13 @@ export function AiChatPanel({
                 setAiProcessStatus(data);
               } else if (data.status === "complete") {
                 setAiProcessStatus(null);
-                toast.success("Analysis Complete!");
+                if (data.article?.degraded) {
+                  toast.warning("Partial analysis", {
+                    description: "Some steps could not run. Try again later for a full report.",
+                  });
+                } else {
+                  toast.success("Analysis Complete!");
+                }
 
                 const updatedArticle = {
                   ...selectedArticle,
