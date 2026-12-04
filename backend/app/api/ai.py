@@ -26,9 +26,21 @@ from app.core.plan_checker import assert_deep_analysis_access, increment_deep_an
 logger = logging.getLogger("app.api.ai")
 router = APIRouter()
 
-# A backslash inside an f-string expression is a SyntaxError before
-# Python 3.12, and CI and the Dockerfile run 3.11, so keep it in a constant.
-REPORT_HEADER = "**Deep Analysis Report**\\n\\n"
+REPORT_HEADER = "**Deep Analysis Report**\n\n"
+
+
+def _report_markdown(data: dict) -> str:
+    """The analysis as Markdown, with real line breaks."""
+    score = data.get("bias_score")
+    tags = data.get("tags") or []
+    return (
+        f"**Summary**: {data.get('summary_short') or 'N/A'}\n\n"
+        f"**Sentiment**: {data.get('sentiment') or 'Neutral'}\n\n"
+        f"**Bias Analysis**: {data.get('bias_explanation') or 'N/A'}"
+        f" (Score: {'n/a' if score is None else score})\n\n"
+        f"**Detailed Summary**:\n{data.get('summary_detail') or 'N/A'}\n\n"
+        f"**Tags**: {', '.join(tags) if tags else 'None'}"
+    )
 
 class ArticleContext(BaseModel):
     id: str
@@ -65,13 +77,7 @@ async def process_article(
             await asyncio.sleep(0.5)
             
             yield f"data: {json.dumps({'text': REPORT_HEADER})}\n\n"
-            report_body = (
-                f"**Summary**: {cached_result.get('summary_short', 'N/A')}\\n\\n"
-                f"**Sentiment**: {cached_result.get('sentiment', 'Neutral')}\\n"
-                f"**Bias Analysis**: {cached_result.get('bias_explanation', 'N/A')} (Score: {cached_result.get('bias_score', 0)})\\n\\n"
-                f"**Detailed Summary**:\\n{cached_result.get('summary_detail', 'N/A')}\\n\\n"
-                f"**Tags**: {', '.join(cached_result.get('tags', [])) if cached_result.get('tags') else 'None'}"
-            )
+            report_body = _report_markdown(cached_result)
             for word in report_body.split(" "):
                 yield f"data: {json.dumps({'text': word + ' '})}\n\n"
                 await asyncio.sleep(0.01)
@@ -152,14 +158,8 @@ async def process_article(
                 )
                 yield f"data: {json.dumps({'text': note})}\n\n"
 
-            report_body = (
-                f"**Summary**: {final_data.get('summary_short', 'N/A')}\\n\\n"
-                f"**Sentiment**: {final_data.get('sentiment', 'Neutral')}\\n"
-                f"**Bias Analysis**: {final_data.get('bias_explanation', 'N/A')} (Score: {final_data.get('bias_score', 0)})\\n\\n"
-                f"**Detailed Summary**:\\n{final_data.get('summary_detail', 'N/A')}\\n\\n"
-                f"**Tags**: {', '.join(final_data.get('tags', [])) if final_data.get('tags') else 'None'}"
-            )
-            
+            report_body = _report_markdown(final_data)
+
             for word in report_body.split(" "):
                 yield f"data: {json.dumps({'text': word + ' '})}\n\n"
                 await asyncio.sleep(0.01)

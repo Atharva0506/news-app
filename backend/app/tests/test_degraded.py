@@ -84,3 +84,12 @@ async def test_full_analysis_is_cached_and_charged(client, session, monkeypatch)
     assert "Partial analysis" not in body
     assert (await cache.get(f"analysis:{article_id}"))["summary_short"] == "short"
     assert user.deep_analysis_count == 1
+
+
+async def test_report_text_has_real_line_breaks(client, session, monkeypatch):
+    only(monkeypatch, FakeLLM(text=FULL))
+    _, _, _, body = await _process(client, session)
+    report = "".join(e.get("text", "") for e in _events(body))
+    assert "\\n" not in report  # no literal backslash-n shown to the user
+    assert report.startswith("**Deep Analysis Report**\n\n")
+    assert "**Summary**: short\n\n" in report
