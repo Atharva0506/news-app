@@ -6,7 +6,7 @@ from app.core.config import settings
 from app.core.logging_config import setup_logging
 from app.core.cache import cache
 from app.core.rate_limit import limiter
-from app.api import auth, news, payments, ai, preferences, chat, support, onboarding, explore, share
+from app.api import admin, auth, news, payments, ai, preferences, chat, support, onboarding, explore, share
 
 import logging
 import time
@@ -85,6 +85,7 @@ app.include_router(chat.router, prefix=f"{settings.API_V1_STR}/chat", tags=["cha
 app.include_router(support.router, prefix=f"{settings.API_V1_STR}/support", tags=["support"])
 app.include_router(explore.router, prefix=f"{settings.API_V1_STR}/explore", tags=["explore"])
 app.include_router(share.router, prefix=f"{settings.API_V1_STR}/share", tags=["share"])
+app.include_router(admin.router, prefix=f"{settings.API_V1_STR}/admin", tags=["admin"])
 
 @app.api_route("/", methods=["GET", "HEAD"])
 async def root():

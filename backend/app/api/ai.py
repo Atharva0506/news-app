@@ -17,7 +17,8 @@ from app.models.news import UserPreference
 from app.models.daily_cache import UserDailyCache
 from app.models.payment import AIUsageLog
 from app.services.ai_agents.graph import news_graph
-from app.services.ai_agents.llm_manager import LLMUnavailableError, llm_manager, llm_request
+from app.services.ai_agents.llm_manager import LLMUnavailableError, llm_manager
+from app.services.ai_agents.run_log import agent_run
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.output_parsers import StrOutputParser
 from app.core.plan_checker import assert_deep_analysis_access, increment_deep_analysis_usage
@@ -91,7 +92,7 @@ async def process_article(
 
         try:
             accumulated_state = initial_state.copy()
-            with llm_request():
+            async with agent_run("process", article_id=article.id):
                 async for chunk in news_graph.astream(initial_state):
                     for key, val in chunk.items():
                         if isinstance(val, dict):
@@ -245,7 +246,7 @@ Question: {question}"""
     async def ask_generator():
         try:
             full_content = ""
-            with llm_request():
+            async with agent_run("ask", article_id=request.article_id):
                 async for text in llm_manager.stream_text(
                     prompt, {"context": context_text, "question": request.question}, node="ask"
                 ):
@@ -291,7 +292,7 @@ async def compare_articles(
     )
 
     try:
-        with llm_request():
+        async with agent_run("compare"):
             comparison = await llm_manager.invoke(
                 prompt, StrOutputParser(), {"text": combined_text}, node="compare"
             )
@@ -386,7 +387,7 @@ async def summarize_feed(
         async def summary_generator():
             try:
                 full_summary = ""
-                with llm_request():
+                async with agent_run("feed_summary"):
                     async for text in llm_manager.stream_text(
                         prompt, {"news": combined_content}, node="feed_summary"
                     ):

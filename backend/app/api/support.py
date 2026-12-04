@@ -34,7 +34,8 @@ async def support_chat(
     """
     Chat with the AI Support Agent.
     """
-    from app.services.ai_agents.llm_manager import llm_manager, llm_request
+    from app.services.ai_agents.llm_manager import llm_manager
+    from app.services.ai_agents.run_log import agent_run
 
     try:
         # System Prompt
@@ -84,7 +85,7 @@ async def support_chat(
                 prompt = ChatPromptTemplate.from_messages(messages)
 
                 full_response = ""
-                with llm_request():
+                async with agent_run("support_chat"):
                     async for text in llm_manager.stream_text(prompt, {}, node="support_chat"):
                         full_response += text
                         yield f"data: {json.dumps({'text': text})}\n\n"
