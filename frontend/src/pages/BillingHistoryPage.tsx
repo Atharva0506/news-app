@@ -7,17 +7,20 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { api } from "@/lib/api";
 import { toast } from "sonner";
+import { explorerTxUrl, networkLabel } from "@/lib/solana";
 
 interface Transaction {
     id: string;
     amount: number;
     currency: string;
-    transaction_signature: string;
-    status: "pending" | "completed" | "failed";
+    transaction_signature: string | null;
+    status: "pending" | "completed" | "failed" | "cancelled";
     created_at: string;
     is_test: boolean;
     sender_address?: string;
     plan?: string;
+    /** null for payments made before the network was recorded (all devnet). */
+    network?: string | null;
 }
 
 export default function BillingHistoryPage() {
@@ -74,7 +77,7 @@ export default function BillingHistoryPage() {
                 <CardHeader>
                     <CardTitle>Transactions</CardTitle>
                     <CardDescription>
-                        A list of your recent payments on Solana Devnet.
+                        A list of your recent Solana payments.
                     </CardDescription>
                 </CardHeader>
                 <CardContent>
@@ -114,7 +117,7 @@ export default function BillingHistoryPage() {
                                             {tx.is_test ? (
                                                 <Badge variant="secondary" className="text-xs">TEST</Badge>
                                             ) : (
-                                                <Badge variant="outline" className="text-xs border-accent/50 text-accent">Devnet</Badge>
+                                                <Badge variant="outline" className="text-xs border-accent/50 text-accent">{networkLabel(tx.network)}</Badge>
                                             )}
                                         </TableCell>
                                         <TableCell>
@@ -129,17 +132,21 @@ export default function BillingHistoryPage() {
                                         </TableCell>
                                         <TableCell>{getStatusBadge(tx.status)}</TableCell>
                                         <TableCell className="text-right">
-                                            <Button variant="ghost" size="sm" asChild className="h-8 px-2 text-xs">
-                                                <a
-                                                    href={`https://explorer.solana.com/tx/${tx.transaction_signature}?cluster=devnet`}
-                                                    target="_blank"
-                                                    rel="noopener noreferrer"
-                                                    className="inline-flex items-center gap-1"
-                                                >
-                                                    View
-                                                    <ExternalLink className="h-3 w-3" />
-                                                </a>
-                                            </Button>
+                                            {explorerTxUrl(tx.transaction_signature, tx.network) ? (
+                                                <Button variant="ghost" size="sm" asChild className="h-8 px-2 text-xs">
+                                                    <a
+                                                        href={explorerTxUrl(tx.transaction_signature, tx.network) ?? undefined}
+                                                        target="_blank"
+                                                        rel="noopener noreferrer"
+                                                        className="inline-flex items-center gap-1"
+                                                    >
+                                                        View
+                                                        <ExternalLink className="h-3 w-3" />
+                                                    </a>
+                                                </Button>
+                                            ) : (
+                                                <span className="text-xs text-muted-foreground">-</span>
+                                            )}
                                         </TableCell>
                                     </TableRow>
                                 ))}
