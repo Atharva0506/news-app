@@ -123,10 +123,12 @@ async def health_check():
     hours, remainder = divmod(uptime_seconds, 3600)
     minutes, seconds = divmod(remainder, 60)
 
-    all_healthy = cache_ok and db_ok
+    # No database = the API cannot serve anything: 503, so monitors notice.
+    # A cache failure only slows things down (in-memory fallback): still 200.
+    status = "healthy" if (cache_ok and db_ok) else ("degraded" if db_ok else "unhealthy")
 
-    return {
-        "status": "healthy" if all_healthy else "degraded",
+    body = {
+        "status": status,
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "uptime": f"{hours}h {minutes}m {seconds}s",
         "uptime_seconds": uptime_seconds,
@@ -136,4 +138,5 @@ async def health_check():
         },
         "environment": settings.APP_ENV,
     }
+    return JSONResponse(status_code=200 if db_ok else 503, content=body)
 
