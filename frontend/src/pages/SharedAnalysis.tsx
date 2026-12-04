@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { ThemeToggle } from "@/components/ui/theme-toggle";
 import { api } from "@/lib/api";
 import ReactMarkdown from "react-markdown";
+import { safeExternalUrl } from "@/lib/safeUrl";
 
 interface SharedData {
   id: string;
@@ -94,7 +95,7 @@ export default function SharedAnalysis() {
           <h1 className="text-2xl font-bold mb-3">{data.article_title}</h1>
           <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
             <a
-              href={data.article_url}
+              href={safeExternalUrl(data.article_url)}
               target="_blank"
               rel="noopener noreferrer"
               className="flex items-center gap-1 text-accent hover:underline"
