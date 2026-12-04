@@ -1,7 +1,8 @@
 from datetime import datetime, timedelta
-from typing import Any
-from fastapi import APIRouter, Depends, HTTPException, status, Body, BackgroundTasks
+from typing import Any, Optional
+from fastapi import APIRouter, Depends, HTTPException, status, Body, BackgroundTasks, Query
 from fastapi.security import OAuth2PasswordRequestForm
+from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
@@ -159,15 +160,26 @@ async def login_access_token(
         "refresh_token": security.create_refresh_token(user.id)
     }
 
+class RefreshRequest(BaseModel):
+    refresh_token: str
+
+
 @router.post("/refresh", response_model=Token)
 async def refresh_token(
-    refresh_token: str,
+    body: Optional[RefreshRequest] = Body(None),
+    refresh_token: Optional[str] = Query(
+        None, deprecated=True, description="Old clients only: send it in the JSON body instead."
+    ),
     db: AsyncSession = Depends(deps.get_db),
 ) -> Any:
     """
-    Refresh access token
+    Refresh access token. The token goes in the JSON body; a query parameter
+    ends up in access logs and proxies, so it is accepted only for old clients.
     """
     from jose import jwt, JWTError
+    refresh_token = body.refresh_token if body else refresh_token
+    if not refresh_token:
+        raise HTTPException(status_code=422, detail="refresh_token is required")
     try:
         payload = jwt.decode(
             refresh_token, settings.SECRET_KEY, algorithms=[security.ALGORITHM]

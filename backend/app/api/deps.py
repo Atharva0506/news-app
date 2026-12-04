@@ -34,7 +34,8 @@ async def get_current_user(
             token, settings.SECRET_KEY, algorithms=[security.ALGORITHM]
         )
         token_data = TokenPayload(**payload)
-        if token_data.sub is None:
+        # A refresh token only buys a new access token; it is not one itself.
+        if token_data.sub is None or payload.get("refresh"):
             raise HTTPException(status_code=403, detail="Could not validate credentials")
     except (JWTError, ValidationError):
         raise HTTPException(
@@ -113,7 +114,7 @@ async def get_current_user_optional(
     except (JWTError, ValidationError):
         return None
 
-    if token_data.sub is None:
+    if token_data.sub is None or payload.get("refresh"):
         return None
 
     result = await db.execute(select(User).where(User.id == token_data.sub))

@@ -63,3 +63,33 @@ describe("apiErrorFrom", () => {
     expect(errorMessage(new Error("Failed to fetch"), "fallback")).toBe("fallback");
   });
 });
+
+describe("token refresh", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    vi.restoreAllMocks();
+  });
+
+  it("sends the refresh token in the body, never in the URL", async () => {
+    const { api } = await import("@/lib/api");
+    localStorage.setItem("token", "expired-access");
+    localStorage.setItem("refresh_token", "my-refresh-token");
+
+    const json = (status: number, body: unknown) =>
+      new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(json(401, { detail: "expired" }))
+      .mockResolvedValueOnce(json(200, { access_token: "new-access", refresh_token: "new-refresh" }))
+      .mockResolvedValueOnce(json(200, { email: "a@b.c" }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(api.auth.me()).resolves.toEqual({ email: "a@b.c" });
+
+    const [refreshUrl, refreshInit] = fetchMock.mock.calls[1];
+    expect(refreshUrl).toBe(`${API_URL}/auth/refresh`);
+    expect(String(refreshUrl)).not.toContain("my-refresh-token");
+    expect(JSON.parse(refreshInit.body)).toEqual({ refresh_token: "my-refresh-token" });
+    expect(localStorage.getItem("token")).toBe("new-access");
+    vi.unstubAllGlobals();
+  });
+});

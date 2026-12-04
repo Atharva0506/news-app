@@ -124,7 +124,12 @@ async function fetchWithAuth(endpoint: string, options: RequestInit = {}) {
           isRefreshing = true;
 
           try {
-            const refreshRes = await fetch(`${API_URL}/auth/refresh?refresh_token=${refreshToken}`, { method: "POST" });
+            // In the body, not the URL: URLs end up in access logs.
+            const refreshRes = await fetch(`${API_URL}/auth/refresh`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ refresh_token: refreshToken }),
+            });
 
             if (refreshRes.ok) {
               const data = await refreshRes.json();
@@ -187,7 +192,7 @@ export const api = {
     me: () => fetchWithAuth("/auth/me"),
     updateProfile: (data: { full_name?: string; password?: string }) => fetchWithAuth("/auth/me", { method: "PUT", body: JSON.stringify(data) }),
     usage: () => fetchWithAuth("/auth/me/usage"),
-    refresh: (token: string) => fetchWithAuth(`/auth/refresh?refresh_token=${token}`, { method: "POST" }),
+    refresh: (token: string) => fetchWithAuth("/auth/refresh", { method: "POST", body: JSON.stringify({ refresh_token: token }) }),
     deleteAccount: () => fetchWithAuth("/auth/me", { method: "DELETE" }),
     verifyEmail: (token: string) => fetch(`${API_URL}/auth/verify-email`, {
       method: "POST",
