@@ -1,183 +1,225 @@
+"""
+Solana payment verification.
+
+A payment intent stores, server-side: the price in lamports, a one-off
+reference public key (Solana Pay style) and its creation time. A transaction
+is accepted only if it contains a System Program transfer that
+
+- is signed by the claimed sender (`sender_address`),
+- pays the merchant wallet at least the stored amount,
+- includes the intent's reference key in the instruction's accounts,
+- succeeded on chain, at `confirmed` commitment or better,
+- landed after the intent was created,
+
+and the RPC endpoint is on the configured network (genesis hash check).
+Signature reuse across intents is prevented by the database (unique column).
+"""
+import asyncio
 import logging
+import time
 import uuid
-from typing import Dict
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from typing import Literal, Optional
+
 from solana.rpc.async_api import AsyncClient
+from solana.rpc.commitment import Confirmed
+from solders.keypair import Keypair
+from solders.pubkey import Pubkey
 from solders.signature import Signature
 
 from app.core.config import settings
 
 logger = logging.getLogger("app.core.solana")
 
+SYSTEM_PROGRAM_ID = Pubkey.from_string("11111111111111111111111111111111")
+_SYSTEM_TRANSFER = 2  # SystemInstruction::Transfer
+
+# getGenesisHash of each cluster: proves which network an RPC URL serves.
+GENESIS_HASHES = {
+    "mainnet-beta": "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d",
+    "devnet": "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG",
+    "testnet": "4uhcVJyU9pJkvQyS88uRDiswHXSCkY3zQawwpjk2NsNY",
+}
+
+
+@dataclass
+class VerificationResult:
+    status: Literal["verified", "pending", "rejected"]
+    reason: str  # internal code for logs; never shown verbatim to clients
+    signature: Optional[str] = None
+
+
+def check_transfer(
+    message,
+    *,
+    tx_failed: bool,
+    block_time: Optional[int],
+    merchant: Pubkey,
+    sender: Pubkey,
+    reference: Pubkey,
+    min_lamports: int,
+    not_before: datetime,
+) -> Optional[str]:
+    """
+    Validate a transaction message against a payment intent.
+    Returns None if it is a valid payment, otherwise a rejection reason code.
+    """
+    if tx_failed:
+        return "tx_failed_on_chain"
+    if block_time is None:
+        return "missing_block_time"
+    landed = datetime.fromtimestamp(block_time, tz=timezone.utc)
+    if landed < not_before:
+        return "tx_older_than_intent"
+
+    keys = list(message.account_keys)
+    num_signers = message.header.num_required_signatures
+    reason = "no_matching_transfer"
+
+    for ix in message.instructions:
+        if ix.program_id_index >= len(keys) or keys[ix.program_id_index] != SYSTEM_PROGRAM_ID:
+            continue
+        data = bytes(ix.data)
+        if len(data) != 12 or int.from_bytes(data[:4], "little") != _SYSTEM_TRANSFER:
+            continue
+        indexes = list(ix.accounts)
+        # Accounts loaded from lookup tables aren't in the static key list; a
+        # wallet-built transfer never uses them, so treat them as no match.
+        if len(indexes) < 2 or any(i >= len(keys) for i in indexes):
+            continue
+        source, destination = keys[indexes[0]], keys[indexes[1]]
+        if destination != merchant:
+            continue
+        if source != sender:
+            reason = "sender_mismatch"
+            continue
+        if indexes[0] >= num_signers:
+            reason = "sender_not_signer"
+            continue
+        if reference not in [keys[i] for i in indexes[2:]]:
+            reason = "reference_missing"
+            continue
+        if int.from_bytes(data[4:12], "little") < min_lamports:
+            reason = "amount_too_low"
+            continue
+        return None
+    return reason
+
+
 class SolanaService:
     def __init__(self):
-        self.mode = settings.SOLANA_MODE.upper()
-        self.rpc_client = AsyncClient(settings.SOLANA_RPC_URL)
+        self.mode = settings.SOLANA_MODE
+        self.network = settings.SOLANA_NETWORK
         self.merchant_wallet = settings.SOLANA_MERCHANT_WALLET
+        self.rpc_client = AsyncClient(settings.SOLANA_RPC_URL, commitment=Confirmed)
+        self._network_verified = False
 
-    async def verify_transaction(self, signature: str, amount_sol: float) -> Dict[str, bool]:
-        """
-        Verify if a transaction is valid and transferred the correct amount to merchant wallet.
-        Returns: {"success": bool, "message": str}
-        """
+    # ── Intents ────────────────────────────────────────────────────────────
+
+    def new_reference(self) -> str:
         if self.mode == "TEST":
-            return self._verify_test_transaction(signature, amount_sol)
-        else:
-            return await self._verify_real_transaction(signature, amount_sol)
+            return f"TEST-{uuid.uuid4().hex}"
+        # Only the public key is needed; the secret is discarded.
+        return str(Keypair().pubkey())
 
-    def _verify_test_transaction(self, signature: str, amount_sol: float) -> Dict[str, bool]:
-        """
-        In Test Mode, the signature is expected to be a hash of 'TEST-{user_id}-{amount}'.
-        We simulate verification by checking the format.
-        """
-        if not signature.startswith("TEST-"):
-             return {"success": False, "message": "Invalid test signature format"}
+    def pay_to_address(self) -> str:
+        return "TEST_WALLET_ADDRESS" if self.mode == "TEST" else self.merchant_wallet
 
-        # In a real test scenario, we might verify the hash matches expected params
-        # For now, we assume if it starts with TEST- it is valid for simulation
-        # In production test mode, you'd store the expected hash in DB and compare.
-        return {"success": True, "message": "Test transaction verified"}
+    # ── Verification ───────────────────────────────────────────────────────
 
-    async def _verify_real_transaction(self, signature: str, amount_sol: float) -> Dict[str, bool]:
+    async def verify_payment(
+        self,
+        *,
+        signature: Optional[str],
+        sender_address: Optional[str],
+        reference: str,
+        amount_lamports: int,
+        intent_created_at: datetime,
+    ) -> VerificationResult:
+        if self.mode == "TEST":
+            # Simulated flow: the "signature" must be the reference issued for this intent.
+            if signature and signature == reference:
+                return VerificationResult("verified", "test_mode", signature)
+            return VerificationResult("rejected", "test_signature_mismatch")
+
         try:
-            # Convert string signature to Signature object
-            sig = Signature.from_string(signature)
+            sender = Pubkey.from_string(sender_address or "")
+            ref_key = Pubkey.from_string(reference)
+            merchant = Pubkey.from_string(self.merchant_wallet or "")
+            sig = Signature.from_string(signature) if signature else None
+        except ValueError:
+            return VerificationResult("rejected", "malformed_input")
 
-            # Fetch transaction details with retry
-            import asyncio
-            import json
-            max_retries = 10
-            response = None
+        if not await self._rpc_is_on_configured_network():
+            return VerificationResult("pending", "network_unverified")
 
-            for attempt in range(max_retries):
-                try:
-                     response = await self.rpc_client.get_transaction(sig, max_supported_transaction_version=0)
-                     if response.value:
-                         break
-                except Exception as e:
-                    logger.warning("Solana tx fetch retry %d failed", attempt, exc_info=e)
-                    pass
+        not_before = intent_created_at - timedelta(seconds=settings.PAYMENT_BLOCK_TIME_TOLERANCE_SECONDS)
+        deadline = time.monotonic() + settings.PAYMENT_VERIFY_WAIT_SECONDS
 
-                if attempt < max_retries - 1:
-                    await asyncio.sleep(2) # Wait 2 seconds before retry
-
-            if not response or not response.value:
-                return {"success": False, "message": "Transaction not found on chain after retries"}
-
-            tx_info = response.value
-
-            # DEBUG: Print structure to logs
+        while True:
             try:
-                logger.debug("TX INFO TYPE: %s", type(tx_info))
-                logger.debug("TX INFO DIR: %s", dir(tx_info))
-            except:
-                pass
+                candidates = [sig] if sig else await self._signatures_for_reference(ref_key)
+                for candidate in candidates:
+                    tx = await self._fetch_transaction(candidate)
+                    if tx is None:
+                        continue
+                    message, tx_failed, block_time = tx
+                    reason = check_transfer(
+                        message,
+                        tx_failed=tx_failed,
+                        block_time=block_time,
+                        merchant=merchant,
+                        sender=sender,
+                        reference=ref_key,
+                        min_lamports=amount_lamports,
+                        not_before=not_before,
+                    )
+                    if reason is None:
+                        return VerificationResult("verified", "ok", str(candidate))
+                    if sig:
+                        return VerificationResult("rejected", reason)
+                    logger.info("Reference candidate %s rejected: %s", candidate, reason)
+            except Exception as e:
+                # RPC hiccups mean "not confirmed yet", never "rejected".
+                logger.warning("Solana RPC error during verification: %s", type(e).__name__)
 
-            # Robustly access meta and transaction
-            # In some solders versions, it might be via .meta or ["meta"] if it's a dict (unlikely for object)
-            # Or json parsing
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return VerificationResult("pending", "not_confirmed_yet")
+            await asyncio.sleep(min(1.0, remaining))
 
-            meta = None
-            transaction = None
+    async def _fetch_transaction(self, sig: Signature):
+        resp = await self.rpc_client.get_transaction(
+            sig, encoding="base64", commitment=Confirmed, max_supported_transaction_version=0
+        )
+        if resp.value is None:
+            return None
+        wrapped = resp.value.transaction
+        meta = wrapped.meta
+        tx_failed = meta is None or meta.err is not None
+        return wrapped.transaction.message, tx_failed, resp.value.block_time
 
-            if hasattr(tx_info, "meta"):
-                meta = tx_info.meta
-            elif hasattr(tx_info, "result") and hasattr(tx_info.result, "meta"): # Sometimes wrapped
-                meta = tx_info.result.meta
+    async def _signatures_for_reference(self, ref_key: Pubkey) -> list[Signature]:
+        resp = await self.rpc_client.get_signatures_for_address(ref_key, limit=10, commitment=Confirmed)
+        return [s.signature for s in (resp.value or []) if s.err is None]
 
-            if hasattr(tx_info, "transaction"):
-                transaction = tx_info.transaction
-
-            # Convert to JSON/Dict if direct access fails or for easier parsing
-            if meta is None:
-                # Try converting to json string then dict as fallback
-                try:
-                    tx_json = json.loads(tx_info.to_json())
-                    meta = tx_json.get("meta")
-                    transaction = tx_json.get("transaction")
-                except:
-                    pass
-
-            if not meta:
-                return {"success": False, "message": "Transaction metadata missing"}
-
-            # Check for error
-            # If meta is a dict now (from json)
-            if isinstance(meta, dict):
-                if meta.get("err"):
-                     return {"success": False, "message": "Transaction failed on chain"}
-                pre_balances = meta.get("preBalances", [])
-                post_balances = meta.get("postBalances", [])
-            else:
-                # Object access
-                if meta.err:
-                    return {"success": False, "message": "Transaction failed on chain"}
-                pre_balances = meta.pre_balances
-                post_balances = meta.post_balances
-
-            # Verify recipient and amount
-            if not self.merchant_wallet:
-                return {"success": False, "message": "Merchant wallet not configured"}
-
-            merchant_pubkey_str = self.merchant_wallet
-
-            # Find account index
-            # If transaction is dict
-            account_keys = []
-            if isinstance(transaction, dict):
-                 message = transaction.get("message", {})
-                 account_keys = message.get("accountKeys", [])
-                 # Account keys in JSON might be strings or objects
-                 account_keys = [k if isinstance(k, str) else k.get("pubkey") for k in account_keys]
-            else:
-                 # Object access
-                 # solders.message.Message or MessageV0
-                 msg = transaction.message
-                 account_keys = [str(k) for k in msg.account_keys]
-
-            merchant_index = -1
-            for idx, key in enumerate(account_keys):
-                if key == merchant_pubkey_str:
-                    merchant_index = idx
-                    break
-
-            if merchant_index == -1:
-                 return {"success": False, "message": "Merchant wallet not involved in transaction"}
-
-            if merchant_index >= len(pre_balances) or merchant_index >= len(post_balances):
-                 return {"success": False, "message": "Balance information missing for merchant"}
-
-            pre_balance = pre_balances[merchant_index]
-            post_balance = post_balances[merchant_index]
-
-            received_lamports = post_balance - pre_balance
-            received_sol = received_lamports / 1_000_000_000
-
-            if received_sol >= amount_sol - 0.000005:
-                return {"success": True, "message": "Transaction verified"}
-            else:
-                return {"success": False, "message": f"Insufficient amount. Received {received_sol} SOL, expected {amount_sol} SOL"}
-
+    async def _rpc_is_on_configured_network(self) -> bool:
+        if self._network_verified:
+            return True
+        try:
+            resp = await self.rpc_client.get_genesis_hash()
         except Exception as e:
-            logger.error("Solana verification failed", exc_info=e)
-            import traceback
-            traceback.print_exc()
-            return {"success": False, "message": f"Verification error: {str(e)}"}
+            logger.warning("Could not read genesis hash from RPC: %s", type(e).__name__)
+            return False
+        if str(resp.value) != GENESIS_HASHES[self.network]:
+            logger.error(
+                "SOLANA_RPC_URL serves a different cluster than SOLANA_NETWORK=%s; payments are refused",
+                self.network,
+            )
+            return False
+        self._network_verified = True
+        return True
 
-    async def generate_payment_intent(self, user_id: uuid.UUID, amount_sol: float) -> Dict[str, str]:
-        if self.mode == "TEST":
-            # Generate a fake signature that the frontend can send back
-            # In test mode, frontend mimics the wallet flow and sends this signature back
-            fake_sig = f"TEST-{user_id}-{amount_sol}-{uuid.uuid4().hex[:8]}"
-            return {
-                "address": "TEST_WALLET_ADDRESS",
-                "reference": fake_sig,  # In test mode, we use this as the signature to "approve"
-                "mode": "TEST"
-            }
-        else:
-             return {
-                "address": self.merchant_wallet,
-                "reference": str(user_id), # Can be used as memo or reference in real tx
-                "mode": "REAL"
-            }
 
 solana_service = SolanaService()
