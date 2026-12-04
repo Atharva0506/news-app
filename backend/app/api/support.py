@@ -34,7 +34,7 @@ async def support_chat(
     """
     Chat with the AI Support Agent.
     """
-    from app.services.ai_agents.llm_manager import llm_manager
+    from app.services.ai_agents.llm_manager import llm_manager, llm_request
 
     try:
         # System Prompt
@@ -79,31 +79,15 @@ async def support_chat(
         async def chat_generator():
             try:
                 from langchain_core.prompts import ChatPromptTemplate
-                from langchain_core.output_parsers import BaseOutputParser
-                
-                class PassThroughParser(BaseOutputParser):
-                    def parse(self, text: str) -> str:
-                        return text
-                
+
                 # We format messages directly for the LLM
                 prompt = ChatPromptTemplate.from_messages(messages)
-                
+
                 full_response = ""
-                provider_name = "Unknown"
-                
-                async for chunk_type, chunk_data in llm_manager.stream_with_fallback(
-                    prompt=prompt,
-                    parser=PassThroughParser(),
-                    input_data={}
-                ):
-                    if chunk_type == "provider":
-                        provider_name = chunk_data
-                    elif chunk_type == "chunk":
-                        full_response += chunk_data
-                        yield f"data: {json.dumps({'text': chunk_data})}\n\n"
-                
-                # Log usage completion
-                logger.info(f"Support chat fulfilled with {provider_name}")
+                with llm_request():
+                    async for text in llm_manager.stream_text(prompt, {}, node="support_chat"):
+                        full_response += text
+                        yield f"data: {json.dumps({'text': text})}\n\n"
                 
                 if current_user:
                     try:

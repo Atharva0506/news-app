@@ -1,195 +1,308 @@
-import logging
+"""LLM calls with one timeout/retry policy, a per-request time budget and a fallback.
+
+Every call goes through ``LLMProviderManager.invoke`` or ``.stream_text``:
+
+* Candidates are tried in order: the Gemini keys (rotating), then Groq.
+  Any failure (timeout, 429, 5xx, connection error, unparsable output) moves on
+  to the next candidate, up to ``LLM_MAX_ATTEMPTS``.
+* Each attempt is cut off after ``LLM_TIMEOUT_SECONDS`` or when the request's
+  budget runs out, whichever is first. The SDKs' own retries are disabled so
+  they cannot outlast the budget.
+* A provider that answers 429 is skipped for ``LLM_RATE_LIMIT_COOLDOWN_SECONDS``.
+* A stream only falls back before its first chunk: after that the user has
+  already seen part of an answer, so a failure is raised instead.
+
+``llm_request()`` opens the budget for one HTTP request and collects an
+``LLMCall`` record per call (provider, model, latency, tokens, fallback, error
+code). Records never contain prompts, outputs or keys.
+"""
 import asyncio
-from typing import Optional, Dict, Any, List
-from datetime import datetime, date
+import contextlib
+import contextvars
+import logging
+import time
+from dataclasses import dataclass, field
+from typing import Any, AsyncIterator, Dict, List, Optional
 
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_google_genai import ChatGoogleGenerativeAI
-from langchain_groq import ChatGroq
 
 from app.core.config import settings
 
 logger = logging.getLogger("app.services.ai_agents.llm_manager")
 
+
+class LLMUnavailableError(Exception):
+    """No provider produced an answer. ``code`` is safe to show and log."""
+
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
+@dataclass
+class LLMCall:
+    node: str
+    provider: Optional[str] = None
+    model: Optional[str] = None
+    latency_ms: int = 0
+    input_tokens: Optional[int] = None
+    output_tokens: Optional[int] = None
+    attempts: int = 0
+    fallback_used: bool = False
+    fallback_reason: Optional[str] = None  # error code of the first failed attempt
+    error: Optional[str] = None  # set when the call failed in the end
+
+
+@dataclass
+class LLMRequest:
+    deadline: float
+    calls: List[LLMCall] = field(default_factory=list)
+
+    def remaining(self) -> float:
+        return self.deadline - time.monotonic()
+
+
+_current_request: contextvars.ContextVar[Optional[LLMRequest]] = contextvars.ContextVar(
+    "llm_request", default=None
+)
+
+
+@contextlib.contextmanager
+def llm_request(budget_seconds: Optional[float] = None):
+    """Give every LLM call inside this block one shared deadline and call log."""
+    budget = settings.LLM_REQUEST_BUDGET_SECONDS if budget_seconds is None else budget_seconds
+    request = LLMRequest(deadline=time.monotonic() + budget)
+    token = _current_request.set(request)
+    try:
+        yield request
+    finally:
+        # A streaming generator may be closed from another context (client gone).
+        with contextlib.suppress(ValueError):
+            _current_request.reset(token)
+
+
+@dataclass
+class Provider:
+    name: str  # "gemini" or "groq"
+    model: str
+    llm: Any  # BaseChatModel, or a test double with ainvoke/astream
+    cooldown_until: float = 0.0
+
+
+def classify_error(exc: BaseException) -> str:
+    """Map a provider exception to a short code. Never returns the message."""
+    if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
+        return "timeout"
+    if isinstance(exc, LLMUnavailableError):
+        return exc.code
+    text = f"{type(exc).__name__} {exc}".lower()
+    if "429" in text or "resourceexhausted" in text or "resource_exhausted" in text or "quota" in text or "rate limit" in text or "ratelimit" in text:
+        return "rate_limited"
+    if "timeout" in text or "timed out" in text or "deadline" in text:
+        return "timeout"
+    if "outputparser" in text or "jsondecode" in text or "invalid json" in text:
+        return "bad_output"
+    if "safety" in text or "recitation" in text or "blocked" in text:
+        return "safety_block"
+    if any(s in text for s in ("500", "502", "503", "504", "unavailable", "internal", "overloaded", "connect")):
+        return "provider_error"
+    return "error"
+
+
+def _text_of(chunk: Any) -> str:
+    # langchain-core 1.x: .text is a str subclass that flattens list content.
+    return str(getattr(chunk, "text", "") or "")
+
+
+def _usage(message: Any) -> tuple[Optional[int], Optional[int]]:
+    usage = getattr(message, "usage_metadata", None) or {}
+    return usage.get("input_tokens"), usage.get("output_tokens")
+
+
 class LLMProviderManager:
-    """
-    Manages LLM instances, tracking tokens/requests, and providing fallbacks
-    from Gemini (primary) to Groq (secondary) to prevent 429 quota errors.
-    """
-    
     def __init__(self):
-        self.gemini_keys = settings.GOOGLE_API_KEYS
-        self.groq_key = settings.GROQ_API_KEY
-        
-        self.primary_instances: List[ChatGoogleGenerativeAI] = []
-        self.fallback_instances: List[ChatGroq] = []
-        
-        self.current_primary_idx = 0
-        
-        # Simple in-memory tracker (can be replaced by Redis for multi-worker scaling)
-        self.daily_requests: int = 0
-        self.tracker_date: date = datetime.utcnow().date()
-        
-        self.GEMINI_DAILY_LIMIT = 1500
-        self.SWITCH_THRESHOLD = int(self.GEMINI_DAILY_LIMIT * 0.80)  # Switch at 80% limit = 1200 requests
-        
+        self.providers: List[Provider] = []
+        self._next_primary = 0
         self._initialize_providers()
 
-    def _initialize_providers(self):
-        # Initialize Gemini instances
-        for key in self.gemini_keys:
+    def _initialize_providers(self) -> None:
+        from langchain_google_genai import ChatGoogleGenerativeAI
+        from langchain_groq import ChatGroq
+
+        for i, key in enumerate(settings.GOOGLE_API_KEYS):
             try:
-                llm = ChatGoogleGenerativeAI(
+                llm: BaseChatModel = ChatGoogleGenerativeAI(
                     model=settings.GEMINI_MODEL,
                     google_api_key=key,
                     temperature=0.3,
-                    convert_system_message_to_human=True,
-                    request_timeout=30
+                    timeout=settings.LLM_TIMEOUT_SECONDS,
+                    max_retries=0,
                 )
-                self.primary_instances.append(llm)
+                self.providers.append(Provider("gemini", settings.GEMINI_MODEL, llm))
             except Exception as e:
-                logger.warning(f"Failed to init Gemini model {settings.GEMINI_MODEL} with key ...{key[-5:]}: {e}")
-                
-        # Initialize Groq fallback
-        if self.groq_key:
+                logger.warning("Could not set up Gemini key #%d: %s", i + 1, type(e).__name__)
+
+        if settings.GROQ_API_KEY:
             try:
-                # Typically llama-3.3-70b-versatile or mixtral-8x7b-32768
-                groq_llm = ChatGroq(
-                    model="llama-3.1-8b-instant", 
-                    api_key=self.groq_key,
-                    temperature=0.3
+                groq = ChatGroq(
+                    model=settings.GROQ_MODEL,
+                    api_key=settings.GROQ_API_KEY,
+                    temperature=0.3,
+                    timeout=settings.LLM_TIMEOUT_SECONDS,
+                    max_retries=0,
                 )
-                self.fallback_instances.append(groq_llm)
+                self.providers.append(Provider("groq", settings.GROQ_MODEL, groq))
             except Exception as e:
-                logger.warning(f"Failed to init Groq fallback: {e}")
-                
-        if not self.primary_instances and not self.fallback_instances:
-            logger.critical("Failed to initialize any LLM providers (Primary or Fallback)")
+                logger.warning("Could not set up Groq: %s", type(e).__name__)
 
-    def _reset_tracker_if_needed(self):
-        today = datetime.utcnow().date()
-        if today > self.tracker_date:
-            self.daily_requests = 0
-            self.tracker_date = today
+        if not self.providers:
+            logger.critical("No LLM provider could be set up")
 
-    def get_llm(self, streaming: bool = False) -> tuple[BaseChatModel, str]:
-        """
-        Returns the appropriate LLM instance and its provider name.
-        Uses Gemini until 80% quota is reached, then falls back to Groq.
-        """
-        self._reset_tracker_if_needed()
-        
-        # Check quota
-        if self.primary_instances and self.daily_requests < self.SWITCH_THRESHOLD:
-            provider = "Gemini"
-            llm = self.primary_instances[self.current_primary_idx]
-            
-            # For streaming, we need to ensure the streaming flag is handled appropriately 
-            # by Langchain implementations if applicable, though typically calling .astream() works fine.
-            return llm, provider
-            
-        elif self.fallback_instances:
-            if self.primary_instances:
-                logger.info(f"Gemini usage ({self.daily_requests}/{self.SWITCH_THRESHOLD}) reached 80% threshold. Switching to Groq fallback.")
-            provider = "Groq"
-            return self.fallback_instances[0], provider
-            
-        elif self.primary_instances:
-            logger.warning("Gemini over 80% quota, but no Groq fallback available. Continuing with Gemini.")
-            provider = "Gemini"
-            return self.primary_instances[self.current_primary_idx], provider
-            
-        raise RuntimeError("No LLM instances available.")
-        
-    def rotate_primary_key(self):
-        if self.primary_instances:
-            self.current_primary_idx = (self.current_primary_idx + 1) % len(self.primary_instances)
-            logger.warning(f"Rotated Gemini API Key to index {self.current_primary_idx}")
+    # ── selection ──────────────────────────────────────────────────────────
 
-    def increment_usage(self):
-        self._reset_tracker_if_needed()
-        self.daily_requests += 1
+    def _candidates(self) -> List[Provider]:
+        """Providers to try, in order: Gemini keys from the rotation point, then the rest."""
+        now = time.monotonic()
+        primary = [p for p in self.providers if p.name == "gemini"]
+        if primary:
+            start = self._next_primary % len(primary)
+            primary = primary[start:] + primary[:start]
+        others = [p for p in self.providers if p.name != "gemini"]
+        ready = [p for p in primary + others if p.cooldown_until <= now]
+        return ready[: max(1, settings.LLM_MAX_ATTEMPTS)]
 
-    async def invoke_with_fallback(self, prompt, parser, input_data: Dict[str, Any], config=None):
-        """
-        Invokes LLM safely. If Gemini throws a 429 ResourceExhausted or quota error,
-        it automatically marks the threshold as reached and attempts Groq immediately.
-        """
-        max_attempts = 2
-        last_error = None
-        
-        for attempt in range(max_attempts):
-            llm, provider_name = self.get_llm()
-            chain = prompt | llm | parser
-            
+    def _on_failure(self, provider: Provider, code: str) -> None:
+        if code == "rate_limited":
+            provider.cooldown_until = time.monotonic() + settings.LLM_RATE_LIMIT_COOLDOWN_SECONDS
+            if provider.name == "gemini":
+                self._next_primary += 1
+
+    def _attempt_timeout(self) -> float:
+        timeout = settings.LLM_TIMEOUT_SECONDS
+        request = _current_request.get()
+        if request is not None:
+            timeout = min(timeout, request.remaining())
+        return timeout
+
+    def _record(self, call: LLMCall) -> None:
+        request = _current_request.get()
+        if request is not None:
+            request.calls.append(call)
+        level = logging.WARNING if (call.error or call.fallback_used) else logging.INFO
+        logger.log(
+            level,
+            "llm node=%s provider=%s model=%s latency_ms=%d attempts=%d fallback=%s reason=%s error=%s",
+            call.node, call.provider, call.model, call.latency_ms, call.attempts,
+            call.fallback_used, call.fallback_reason, call.error,
+        )
+
+    # ── calls ──────────────────────────────────────────────────────────────
+
+    async def invoke(self, prompt, parser, input_data: Dict[str, Any], *, node: str) -> Any:
+        """Run ``prompt | llm | parser`` with the fallback policy and return the parsed output."""
+        messages = await prompt.ainvoke(input_data)
+        call = LLMCall(node=node)
+        started = time.monotonic()
+        candidates = self._candidates()
+        last_code = "no_provider" if not self.providers else "rate_limited"
+
+        for index, provider in enumerate(candidates):
+            timeout = self._attempt_timeout()
+            if timeout <= 0:
+                last_code = "budget_exhausted"
+                break
+            call.attempts += 1
             try:
-                # logger.debug(f"Attempting invoke with {provider_name}")
-                result = await chain.ainvoke(input_data, config=config)
-                self.increment_usage()
-                logger.info(f"Successfully processed LLM request using {provider_name}.")
-                return result
-                
+                message = await asyncio.wait_for(provider.llm.ainvoke(messages), timeout=timeout)
+                result = await parser.ainvoke(message)
             except Exception as e:
-                msg = str(e).lower()
-                last_error = e
-                logger.error(f"Error invoking {provider_name}: {e}")
-                
-                if provider_name == "Gemini" and ("429" in msg or "resourceexhausted" in msg or "quota" in msg):
-                    logger.warning("Gemini 429/Quota error encountered. Forcing switch to fallback.")
-                    # Force threshold trip
-                    self.daily_requests = self.SWITCH_THRESHOLD
-                    self.rotate_primary_key()
-                    await asyncio.sleep(0.5)
-                    continue # Retry (will pick Groq next loop due to quota override)
-                    
-                raise e
-                
-        raise last_error or RuntimeError("LLM invocation failed after retries.")
+                last_code = classify_error(e)
+                self._on_failure(provider, last_code)
+                if call.fallback_reason is None:
+                    call.fallback_reason = last_code
+                continue
 
-    async def stream_with_fallback(self, prompt, parser, input_data: Dict[str, Any], config=None):
-        """
-        Safely streams LLM output. If the primary provider throws a 429 quota error,
-        it automatically falls back to Groq and restarts the stream.
-        """
-        max_attempts = 2
-        last_error = None
+            call.provider, call.model = provider.name, provider.model
+            call.input_tokens, call.output_tokens = _usage(message)
+            call.fallback_used = index > 0 or provider is not self._first_choice()
+            if not call.fallback_used:
+                call.fallback_reason = None
+            call.latency_ms = int((time.monotonic() - started) * 1000)
+            self._record(call)
+            return result
 
-        for attempt in range(max_attempts):
-            llm, provider_name = self.get_llm()
-            chain = prompt | llm | parser
+        call.error = last_code
+        call.latency_ms = int((time.monotonic() - started) * 1000)
+        self._record(call)
+        raise LLMUnavailableError(last_code)
 
+    async def stream_text(self, prompt, input_data: Dict[str, Any], *, node: str) -> AsyncIterator[str]:
+        """Stream the answer as text. Falls back only before the first chunk."""
+        messages = await prompt.ainvoke(input_data)
+        call = LLMCall(node=node)
+        started = time.monotonic()
+        candidates = self._candidates()
+        last_code = "no_provider" if not self.providers else "rate_limited"
+
+        for index, provider in enumerate(candidates):
+            if self._attempt_timeout() <= 0:
+                last_code = "budget_exhausted"
+                break
+            call.attempts += 1
+            emitted = False
+            total = None
+            stream = provider.llm.astream(messages).__aiter__()
             try:
-                # We yield the provider name first as a tuple so the caller can log it.
-                # E.g. (yield "provider", provider_name)
-                yield "provider", provider_name
-
-                async for chunk in chain.astream(input_data, config=config):
-                    yield "chunk", chunk
-                
-                self.increment_usage()
-                logger.info(f"Successfully streamed LLM request using {provider_name}.")
-                return
-
+                while True:
+                    timeout = self._attempt_timeout()
+                    if timeout <= 0:
+                        raise LLMUnavailableError("budget_exhausted")
+                    try:
+                        chunk = await asyncio.wait_for(stream.__anext__(), timeout=timeout)
+                    except StopAsyncIteration:
+                        break
+                    total = chunk if total is None else total + chunk
+                    text = _text_of(chunk)
+                    if text:
+                        emitted = True
+                        yield text
             except Exception as e:
-                msg = str(e).lower()
-                last_error = e
-                logger.error(f"Error streaming with {provider_name}: {e}")
+                last_code = classify_error(e)
+                self._on_failure(provider, last_code)
+                if call.fallback_reason is None:
+                    call.fallback_reason = last_code
+                if emitted:
+                    call.provider, call.model, call.error = provider.name, provider.model, last_code
+                    call.latency_ms = int((time.monotonic() - started) * 1000)
+                    self._record(call)
+                    raise LLMUnavailableError(last_code) from None
+                continue
+            finally:
+                aclose = getattr(stream, "aclose", None)
+                if aclose is not None:
+                    with contextlib.suppress(Exception):
+                        await aclose()
 
-                if provider_name == "Gemini" and ("429" in msg or "resourceexhausted" in msg or "quota" in msg):
-                    logger.warning("Gemini 429/Quota error encountered during stream. Switching to fallback.")
-                    self.daily_requests = self.SWITCH_THRESHOLD
-                    self.rotate_primary_key()
-                    await asyncio.sleep(0.5)
-                    continue
-                
-                raise e
-        
-        raise last_error or RuntimeError("LLM streaming failed after retries.")
+            call.provider, call.model = provider.name, provider.model
+            call.input_tokens, call.output_tokens = _usage(total)
+            call.fallback_used = index > 0 or provider is not self._first_choice()
+            if not call.fallback_used:
+                call.fallback_reason = None
+            call.latency_ms = int((time.monotonic() - started) * 1000)
+            self._record(call)
+            return
 
-# Global instance
+        call.error = last_code
+        call.latency_ms = int((time.monotonic() - started) * 1000)
+        self._record(call)
+        raise LLMUnavailableError(last_code)
+
+    def _first_choice(self) -> Optional[Provider]:
+        """The provider that would serve a call if nothing were cooling down."""
+        primary = [p for p in self.providers if p.name == "gemini"]
+        if primary:
+            return primary[self._next_primary % len(primary)]
+        return self.providers[0] if self.providers else None
+
+
 llm_manager = LLMProviderManager()
-
-def get_current_llm():
-    """Legacy helper for compatibility, returns just the LLM."""
-    llm, _ = llm_manager.get_llm()
-    return llm

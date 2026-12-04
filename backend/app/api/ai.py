@@ -17,6 +17,7 @@ from app.models.news import UserPreference
 from app.models.daily_cache import UserDailyCache
 from app.models.payment import AIUsageLog
 from app.services.ai_agents.graph import news_graph
+from app.services.ai_agents.llm_manager import LLMUnavailableError, llm_manager, llm_request
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.output_parsers import StrOutputParser
 from app.core.plan_checker import assert_deep_analysis_access, increment_deep_analysis_usage
@@ -90,20 +91,21 @@ async def process_article(
 
         try:
             accumulated_state = initial_state.copy()
-            async for chunk in news_graph.astream(initial_state):
-                for key, val in chunk.items():
-                    if isinstance(val, dict):
-                        accumulated_state.update(val)
+            with llm_request():
+                async for chunk in news_graph.astream(initial_state):
+                    for key, val in chunk.items():
+                        if isinstance(val, dict):
+                            accumulated_state.update(val)
 
-                    agent_name = key
-                    messages = {
-                        "collector": "Gathering and cleaning content...",
-                        "classifier": "Classifying topic and sentiment...",
-                        "summarizer": "Generating concise summaries...",
-                        "bias": "Analyzing political bias...",
-                    }
-                    msg = messages.get(agent_name, f"Processing {agent_name}...")
-                    yield f"data: {json.dumps({'status': 'progress', 'agent': agent_name, 'message': msg})}\n\n"
+                        agent_name = key
+                        messages = {
+                            "collector": "Gathering and cleaning content...",
+                            "classifier": "Classifying topic and sentiment...",
+                            "summarizer": "Generating concise summaries...",
+                            "bias": "Analyzing political bias...",
+                        }
+                        msg = messages.get(agent_name, f"Processing {agent_name}...")
+                        yield f"data: {json.dumps({'status': 'progress', 'agent': agent_name, 'message': msg})}\n\n"
 
             # Estimate tokens from accumulated output (~4 chars per token)
             estimated_tokens = sum(len(str(v)) for v in accumulated_state.values() if isinstance(v, str)) // 4
@@ -242,24 +244,13 @@ Question: {question}"""
     
     async def ask_generator():
         try:
-            from app.services.ai_agents.llm_manager import llm_manager
-            
             full_content = ""
-            provider_name = "Unknown"
-            
-            async for chunk_type, chunk_data in llm_manager.stream_with_fallback(
-                prompt=prompt,
-                parser=StrOutputParser(),
-                input_data={"context": context_text, "question": request.question}
-            ):
-                if chunk_type == "provider":
-                    provider_name = chunk_data
-                elif chunk_type == "chunk":
-                    full_content += chunk_data
-                    yield f"data: {json.dumps({'text': chunk_data})}\n\n"
-            
-            # Final event to indicate end of stream
-            logger.info(f"AI Ask fulfilled with {provider_name}")
+            with llm_request():
+                async for text in llm_manager.stream_text(
+                    prompt, {"context": context_text, "question": request.question}, node="ask"
+                ):
+                    full_content += text
+                    yield f"data: {json.dumps({'text': text})}\n\n"
             
             try:
                 from app.models.payment import AIUsageLog
@@ -300,12 +291,10 @@ async def compare_articles(
     )
 
     try:
-        from app.services.ai_agents.llm_manager import llm_manager
-        comparison = await llm_manager.invoke_with_fallback(
-            prompt,
-            StrOutputParser(),
-            {"text": combined_text}
-        )
+        with llm_request():
+            comparison = await llm_manager.invoke(
+                prompt, StrOutputParser(), {"text": combined_text}, node="compare"
+            )
     except Exception as e:
          status_code, detail = handle_ai_error(e)
          raise HTTPException(status_code=status_code, detail=detail)
@@ -396,23 +385,13 @@ async def summarize_feed(
 
         async def summary_generator():
             try:
-                from app.services.ai_agents.llm_manager import llm_manager
-                
                 full_summary = ""
-                provider_name = "Unknown"
-                
-                async for chunk_type, chunk_data in llm_manager.stream_with_fallback(
-                    prompt=prompt,
-                    parser=StrOutputParser(),
-                    input_data={"news": combined_content}
-                ):
-                    if chunk_type == "provider":
-                        provider_name = chunk_data
-                    elif chunk_type == "chunk":
-                        full_summary += chunk_data
-                        yield f"data: {json.dumps({'text': chunk_data})}\n\n"
-                
-                logger.info(f"Feed summary fulfilled with {provider_name}")
+                with llm_request():
+                    async for text in llm_manager.stream_text(
+                        prompt, {"news": combined_content}, node="feed_summary"
+                    ):
+                        full_summary += text
+                        yield f"data: {json.dumps({'text': text})}\n\n"
                 
                 try:
                     from app.models.payment import AIUsageLog
@@ -468,6 +447,14 @@ async def _update_daily_cache(db: AsyncSession, user: User, data: dict):
     await db.commit()
 
 def handle_ai_error(e: Exception) -> tuple[int, dict]:
+    if isinstance(e, LLMUnavailableError):
+        if e.code == "rate_limited":
+            return 429, {"error_code": "AI_RATE_LIMIT", "message": "AI limit reached. Please try again later."}
+        if e.code in ("timeout", "budget_exhausted"):
+            return 504, {"error_code": "AI_TIMEOUT", "message": "AI request timed out. Please try again."}
+        if e.code == "safety_block":
+            return 400, {"error_code": "AI_SAFETY_FILTER", "message": "Content flagged by safety filters."}
+        return 503, {"error_code": "AI_SERVICE_ERROR", "message": "The AI service is unavailable. Please try again."}
     msg = str(e)
     if "quota" in msg.lower() or "429" in msg or "resourceexhausted" in msg.lower():
         return 429, {

@@ -47,6 +47,15 @@ class Settings(BaseSettings):
     GOOGLE_API_KEY: str
     GEMINI_MODEL: str = "gemini-2.5-flash-lite"
     GROQ_API_KEY: Optional[str] = None
+    GROQ_MODEL: str = "llama-3.1-8b-instant"
+    # One policy for every LLM call: each attempt gets at most LLM_TIMEOUT_SECONDS,
+    # a call makes at most LLM_MAX_ATTEMPTS (Gemini, then Groq), and everything an
+    # HTTP request does with LLMs shares LLM_REQUEST_BUDGET_SECONDS.
+    LLM_TIMEOUT_SECONDS: float = 20.0
+    LLM_MAX_ATTEMPTS: int = 2
+    LLM_REQUEST_BUDGET_SECONDS: float = 60.0
+    # A provider that answers 429 is skipped for this long, then tried again.
+    LLM_RATE_LIMIT_COOLDOWN_SECONDS: float = 60.0
 
     # --- Blockchain / Payments (Solana) ---
     SOLANA_MODE: str = "TEST"  # TEST (simulated, never in production) or REAL

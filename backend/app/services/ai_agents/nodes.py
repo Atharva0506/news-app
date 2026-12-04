@@ -4,7 +4,7 @@ from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.output_parsers import JsonOutputParser
 
 from app.services.ai_agents.state import AgentState
-from app.services.ai_agents.llm_manager import llm_manager, get_current_llm
+from app.services.ai_agents.llm_manager import llm_manager
 
 logger = logging.getLogger(__name__)
 
@@ -22,11 +22,11 @@ async def collector_node(state: AgentState) -> Dict[str, Any]:
         """
     )
     try:
-        result = await llm_manager.invoke_with_fallback(
+        result = await llm_manager.invoke(
             prompt,
             JsonOutputParser(),
             {"title": state["title"], "content": state["content"]},
-            config={"timeout": 10}
+            node="collector",
         )
         return {"quality_score": result.get("quality_score", 0.5)}
     except Exception as e:
@@ -50,11 +50,11 @@ async def classifier_node(state: AgentState) -> Dict[str, Any]:
         """
     )
     try:
-        result = await llm_manager.invoke_with_fallback(
+        result = await llm_manager.invoke(
             prompt,
             JsonOutputParser(),
             {"title": state["title"], "content": state["content"]},
-            config={"timeout": 15}
+            node="classifier",
         )
         return {
             "category": result.get("category", "General"),
@@ -81,11 +81,11 @@ async def summarizer_node(state: AgentState) -> Dict[str, Any]:
         """
     )
     try:
-        result = await llm_manager.invoke_with_fallback(
+        result = await llm_manager.invoke(
             prompt,
             JsonOutputParser(),
             {"title": state["title"], "content": state["content"]},
-            config={"timeout": 25}
+            node="summarizer",
         )
         return {
             "summary_short": result.get("summary_short", "Summary unavailable."),
@@ -115,11 +115,11 @@ async def bias_node(state: AgentState) -> Dict[str, Any]:
         """
     )
     try:
-        result = await llm_manager.invoke_with_fallback(
+        result = await llm_manager.invoke(
             prompt,
             JsonOutputParser(),
             {"title": state["title"], "content": state["content"]},
-            config={"timeout": 15}
+            node="bias",
         )
         return {
             "bias_score": result.get("bias_score", 0.0),
