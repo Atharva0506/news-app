@@ -8,6 +8,24 @@ import { MessageSquare, Clock, ExternalLink, Search, RefreshCw } from "lucide-re
 import { toast } from "sonner";
 import { useAuth } from "@/context/AuthContext";
 import { OptimizedImage } from "@/components/ui/optimized-image";
+import { biasLevel, type BiasLevel } from "@/lib/bias";
+
+const biasStyles: Record<BiasLevel, string> = {
+    "low bias": "bg-emerald-500/8 text-emerald-600 dark:text-emerald-400",
+    "some bias": "bg-amber-500/8 text-amber-600 dark:text-amber-400",
+    "high bias": "bg-rose-500/8 text-rose-600 dark:text-rose-400",
+};
+
+/** Shown only for analysed articles; unanalysed ones have no score. */
+function BiasBadge({ score }: { score?: number | null }) {
+    const level = biasLevel(score);
+    if (!level) return null;
+    return (
+        <Badge variant="secondary" className={`text-2xs font-medium border-0 ${biasStyles[level]}`}>
+            {level}
+        </Badge>
+    );
+}
 
 interface Article {
     id: string;
@@ -19,7 +37,7 @@ interface Article {
     category: string[];
     published_at: string;
     sentiment?: string;
-    bias_score?: number;
+    bias_score?: number | null;
     image?: string;
 }
 
@@ -80,18 +98,6 @@ export function NewsFeed({
         }
     }, [refreshTrigger, fetchNews]);
 
-    const getBiasLabel = (score?: number) => {
-        if (score === undefined) return "neutral";
-        if (score < -0.3) return "left";
-        if (score > 0.3) return "right";
-        return "neutral";
-    };
-
-    const biasStyles: Record<string, string> = {
-        neutral: "bg-emerald-500/8 text-emerald-600 dark:text-emerald-400",
-        left: "bg-blue-500/8 text-blue-600 dark:text-blue-400",
-        right: "bg-amber-500/8 text-amber-600 dark:text-amber-400",
-    };
 
     const sentimentDot: Record<string, string> = {
         positive: "bg-emerald-500",
@@ -185,9 +191,7 @@ export function NewsFeed({
 
                         {/* Footer */}
                         <div className="flex items-center gap-2 mt-auto">
-                            <Badge variant="secondary" className={`text-2xs font-medium border-0 ${biasStyles[getBiasLabel(article.bias_score)]}`}>
-                                {getBiasLabel(article.bias_score)}
-                            </Badge>
+                            <BiasBadge score={article.bias_score} />
 
                             <div className="flex items-center gap-1 ml-auto opacity-0 group-hover:opacity-100 transition-opacity duration-150">
                                 <Button
