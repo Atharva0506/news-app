@@ -148,10 +148,10 @@ def test_sdk_clients_use_the_policy_timeout_and_no_hidden_retries(monkeypatch):
 
 
 def test_logs_never_include_api_keys(monkeypatch, caplog):
-    monkeypatch.setattr(settings, "GOOGLE_API_KEY", "AIzaSECRETKEYVALUE12345")
+    monkeypatch.setattr(settings, "GOOGLE_API_KEY", "fake-gemini-key-for-log-test-12345")
     caplog.set_level("DEBUG")
     LLMProviderManager()
-    assert "AIzaSECRETKEYVALUE12345" not in caplog.text
+    assert "fake-gemini-key-for-log-test-12345" not in caplog.text
     assert "12345" not in caplog.text
 
 
