@@ -21,7 +21,7 @@ def event_loop():
 @pytest.fixture(scope="session")
 async def test_engine():
     engine = create_async_engine(
-        settings.DATABASE_URL,
+        settings.SQLALCHEMY_DATABASE_URI,
         echo=False,
         poolclass=NullPool # Important for async tests
     )
