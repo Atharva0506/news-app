@@ -60,11 +60,11 @@ export default function Pricing() {
     {
       name: "Free",
       id: "free",
-      description: "Get started with NewsAI — includes a 3-day Free Trial of all Pro features (except Save Chat).",
+      description: "Get started with NewsAI — includes a 3-day trial with Pro limits (1 deep analysis/day, no Save Chat).",
       monthlyPrice: 0,
       displayPrice: "0 SOL",
       features: [
-        "AI chat limit: 1,000 tokens/day",
+        "AI usage: 1,000 tokens/day (briefing & support chat)",
         "1 news summary per day",
         "1 feed refresh per day",
         "🎉 3-day Pro trial on signup",
@@ -72,9 +72,9 @@ export default function Pricing() {
       cta: "Get Started Free",
       popular: false,
       missing_features: [
+        "Ask AI about articles (locked)",
         "Deep analysis (locked)",
         "Save chat history",
-        "Higher rate limits",
       ]
     },
     {
@@ -84,13 +84,12 @@ export default function Pricing() {
       monthlyPrice: solPrice!, // Can be null initially (handled in UI)
       displayPrice: solPrice !== null ? `${solPrice} SOL` : "Loading...",
       features: [
-        "AI chat limit: 10,000 tokens/day",
+        "AI usage: 10,000 tokens/day",
+        "Ask AI about articles and your feed",
         "3 deep analyses per day",
         "Unlimited news summary & feed refresh",
         "Save chat history",
-        "High-priority AI Fallback (Gemini + Groq)",
-        "Billing history & invoices",
-        "Higher rate limits",
+        "Billing history",
       ],
       cta: "Pay with Solana",
       popular: true,
@@ -216,7 +215,7 @@ export default function Pricing() {
     <div className="min-h-screen bg-background">
       <SEOHead
         title="Pricing — Free & Pro Plans"
-        description="Start free with NewsAI or upgrade to Pro for 10,000 AI chat tokens/day, deep article analysis, unlimited feeds, and saved chat history. Pay securely with Solana."
+        description="Start free with NewsAI or upgrade to Pro for 10,000 AI tokens/day, deep article analysis, unlimited feed refresh, and saved chat history. Pay with Solana."
         canonical="/pricing"
         keywords="NewsAI pricing, news AI plans, free news AI, pro news aggregator, Solana payment"
       />
@@ -239,7 +238,7 @@ export default function Pricing() {
               Choose your plan
             </h1>
             <p className="text-sm text-muted-foreground max-w-lg mx-auto mb-5">
-              Start free and scale as you grow. No hidden fees, cancel anytime.
+              Start free. Pro is a one-time payment for 30 days, with no auto-renewal.
             </p>
 
             {/* Solana network notice */}
@@ -301,7 +300,7 @@ export default function Pricing() {
                   <span className="text-4xl font-bold">
                     {plan.displayPrice}
                   </span>
-                  <span className="text-sm text-muted-foreground ml-1">/month</span>
+                  <span className="text-sm text-muted-foreground ml-1">/30 days</span>
                 </div>
 
                 <Button
