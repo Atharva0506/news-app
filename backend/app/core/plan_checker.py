@@ -3,20 +3,28 @@ from fastapi import HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.user import User
 
-async def check_trial_expiration(user: User, db: AsyncSession) -> User:
+async def check_plan_expiration(user: User, db: AsyncSession) -> User:
     """
-    Checks if the user's trial has expired.
-    If expired, downgrades to 'free' and removes premium status.
+    Downgrades an expired trial or Pro subscription to 'free'.
+    Called for every authenticated request (see deps.get_current_user).
     """
-    if user.plan_type == "trial" and user.trial_end_date:
-        if datetime.now(timezone.utc) > user.trial_end_date:
-            user.plan_type = "free"
-            user.is_premium = False
-            user.premium_expiry = None
-            db.add(user)
-            await db.commit()
-            await db.refresh(user)
+    now = datetime.now(timezone.utc)
+    expired = (
+        (user.plan_type == "trial" and user.trial_end_date and now > user.trial_end_date)
+        or (user.plan_type == "pro" and user.premium_expiry and now > user.premium_expiry)
+    )
+    if expired:
+        user.plan_type = "free"
+        user.is_premium = False
+        user.premium_expiry = None
+        db.add(user)
+        await db.commit()
+        await db.refresh(user)
     return user
+
+
+# Kept for existing callers.
+check_trial_expiration = check_plan_expiration
 
 def _get_deep_analysis_limit(plan_type: str) -> int:
     """Returns the daily deep analysis limit for a plan."""
