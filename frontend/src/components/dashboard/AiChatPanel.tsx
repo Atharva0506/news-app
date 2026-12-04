@@ -6,7 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { useAuth } from "@/context/AuthContext";
-import { api, API_URL } from "@/lib/api";
+import { api, API_URL, apiErrorFrom, errorMessage } from "@/lib/api";
 import { toast } from "sonner";
 import { SafeMarkdown } from "@/components/SafeMarkdown";
 import { ShareModal } from "@/components/dashboard/ShareModal";
@@ -129,7 +129,7 @@ export function AiChatPanel({
         }),
       });
 
-      if (!response.ok || !response.body) throw new Error("Processing failed");
+      if (!response.ok || !response.body) throw await apiErrorFrom(response, "Processing failed");
 
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
@@ -169,8 +169,8 @@ export function AiChatPanel({
           }
         }
       }
-    } catch {
-      toast.error("Failed to get answer from AI");
+    } catch (err) {
+      toast.error(errorMessage(err, "Failed to get answer from AI"));
     } finally {
       setIsAiLoading(false);
       window.dispatchEvent(new Event('usage-updated'));
@@ -209,7 +209,7 @@ export function AiChatPanel({
         }),
       });
 
-      if (!response.ok || !response.body) throw new Error("Processing failed");
+      if (!response.ok || !response.body) throw await apiErrorFrom(response, "Processing failed");
 
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
@@ -273,8 +273,8 @@ export function AiChatPanel({
           }
         }
       }
-    } catch {
-      toast.error("AI Processing failed");
+    } catch (err) {
+      toast.error(errorMessage(err, "AI Processing failed"));
       setAiProcessStatus(null);
     } finally {
       setIsAiLoading(false);

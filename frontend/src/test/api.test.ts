@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { ApiError, API_URL } from "@/lib/api";
+import { ApiError, API_URL, apiErrorFrom, errorMessage } from "@/lib/api";
 
 describe("ApiError", () => {
   it("should create an error with status and message", () => {
@@ -43,5 +43,23 @@ describe("API_URL", () => {
   it("should contain a valid URL structure", () => {
     // The URL should start with http:// or https://
     expect(API_URL).toMatch(/^https?:\/\//);
+  });
+});
+
+describe("apiErrorFrom", () => {
+  it("uses the server's message from a structured detail", async () => {
+    const res = new Response(
+      JSON.stringify({ detail: { error_code: "AI_TOKEN_LIMIT", message: "You have used today's tokens." } }),
+      { status: 429 },
+    );
+    const err = await apiErrorFrom(res, "fallback");
+    expect(err.status).toBe(429);
+    expect(errorMessage(err, "x")).toBe("You have used today's tokens.");
+  });
+
+  it("uses a plain string detail, or the fallback", async () => {
+    expect((await apiErrorFrom(new Response(JSON.stringify({ detail: "Nope" }), { status: 403 }), "f")).message).toBe("Nope");
+    expect((await apiErrorFrom(new Response("not json", { status: 500 }), "f")).message).toBe("f");
+    expect(errorMessage(new Error("Failed to fetch"), "fallback")).toBe("fallback");
   });
 });

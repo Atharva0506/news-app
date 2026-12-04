@@ -19,6 +19,23 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * Build an ApiError from a failed response, using the server's message when it
+ * sent one: `detail` may be a string or `{ error_code, message }`.
+ */
+export async function apiErrorFrom(response: Response, fallback: string): Promise<ApiError> {
+  const body = await response.json().catch(() => null);
+  const detail = body?.detail;
+  const message =
+    typeof detail === "string" ? detail : typeof detail?.message === "string" ? detail.message : fallback;
+  return new ApiError(response.status, message);
+}
+
+/** The message to show for an error caught around a fetch: server text, or the fallback. */
+export function errorMessage(err: unknown, fallback: string): string {
+  return err instanceof ApiError ? err.message : fallback;
+}
+
 let isRefreshing = false;
 let refreshSubscribers: ((token: string) => void)[] = [];
 

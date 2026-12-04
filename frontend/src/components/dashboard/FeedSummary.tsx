@@ -8,7 +8,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { useAuth } from "@/context/AuthContext";
-import { api, API_URL } from "@/lib/api";
+import { api, API_URL, apiErrorFrom, errorMessage } from "@/lib/api";
 import { toast } from "sonner";
 import { SafeMarkdown } from "@/components/SafeMarkdown";
 
@@ -45,7 +45,7 @@ export function FeedSummary() {
         body: JSON.stringify({ refresh: forceRefresh }),
       });
 
-      if (!response.ok || !response.body) throw new Error("Processing failed");
+      if (!response.ok || !response.body) throw await apiErrorFrom(response, "Processing failed");
 
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
@@ -86,9 +86,9 @@ export function FeedSummary() {
           }
         }
       }
-    } catch (_err: unknown) {
+    } catch (err: unknown) {
       setSummary(null);
-      toast.error("Failed to generate summary");
+      toast.error(errorMessage(err, "Failed to generate summary"));
     } finally {
       setLoading(false);
       window.dispatchEvent(new Event('usage-updated'));

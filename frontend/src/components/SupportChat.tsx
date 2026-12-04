@@ -2,7 +2,7 @@ import { useState, useRef, useEffect } from "react";
 import { MessageCircle, X, Send, Loader2, Bot } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { api, API_URL } from "@/lib/api";
+import { api, API_URL, apiErrorFrom, errorMessage } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
 import { motion, AnimatePresence } from "framer-motion";
 import { SafeMarkdown } from "@/components/SafeMarkdown";
@@ -68,7 +68,7 @@ export function SupportChat() {
                 body: JSON.stringify({ message: userMsg, history }),
             });
 
-            if (!response.ok || !response.body) throw new Error("Processing failed");
+            if (!response.ok || !response.body) throw await apiErrorFrom(response, "Processing failed");
 
             const reader = response.body.getReader();
             const decoder = new TextDecoder();
@@ -112,7 +112,7 @@ export function SupportChat() {
                 const newMsgs = [...prev];
                 // If we failed and the last message is still the empty one, replace it
                 if (newMsgs[newMsgs.length - 1].role === "ai" && newMsgs[newMsgs.length - 1].content === "") {
-                    newMsgs[newMsgs.length - 1].content = "Sorry, I'm having trouble connecting right now. Please try again later.";
+                    newMsgs[newMsgs.length - 1].content = errorMessage(error, "Sorry, I'm having trouble connecting right now. Please try again later.");
                 }
                 return newMsgs;
             });
