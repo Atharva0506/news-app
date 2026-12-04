@@ -78,56 +78,63 @@ def _get_deep_analysis_limit(plan_type: str) -> int:
         return 1
     return 0
 
-async def assert_deep_analysis_access(user: User, db: AsyncSession):
-    """
-    Enforces Deep Analysis limits:
-    - Pro: 3 per day
-    - Trial: 1 per day
-    - Free: 0 (Locked)
-    """
-    user = await check_trial_expiration(user, db)
+def _deep_analysis_limit_error(plan_type: str) -> HTTPException:
+    if plan_type == "trial":
+        return HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"error_code": "TRIAL_LIMIT_REACHED", "message": "Trial limit: 1 deep analysis/day. Upgrade to Pro for 3/day."}
+        )
+    return HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail={"error_code": "PRO_LIMIT_REACHED", "message": "Daily limit reached (3/day). Try again tomorrow."}
+    )
 
+
+async def reserve_deep_analysis(user: User, db: AsyncSession) -> None:
+    """Take one of today's deep analyses (Pro 3, trial 1, free 0).
+
+    The check and the increment are one conditional UPDATE, so parallel
+    requests cannot all pass the check. Give it back with
+    release_deep_analysis() when the analysis does not complete.
+    """
+    from sqlalchemy import or_, update
+
+    user = await check_plan_expiration(user, db)
     if user.plan_type == "free":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail={"error_code": "PLAN_LIMIT_REACHED", "message": "Upgrade to Pro to unlock Deep Analysis."}
         )
-
     limit = _get_deep_analysis_limit(user.plan_type)
-
-    # Reset counter if day changed
     now = datetime.now(timezone.utc)
-    if user.deep_analysis_last_reset:
-        if user.deep_analysis_last_reset.date() < now.date():
-            user.deep_analysis_count = 0
-            user.deep_analysis_last_reset = now
-            db.add(user)
-            await db.commit()
-    else:
-        user.deep_analysis_last_reset = now
-        user.deep_analysis_count = 0
-        db.add(user)
-        await db.commit()
 
-    if user.deep_analysis_count >= limit:
-        if user.plan_type == "trial":
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail={"error_code": "TRIAL_LIMIT_REACHED", "message": "Trial limit: 1 deep analysis/day. Upgrade to Pro for 3/day."}
-            )
-        else:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail={"error_code": "PRO_LIMIT_REACHED", "message": "Daily limit reached (3/day). Try again tomorrow."}
-            )
+    # First analysis of a new UTC day: start counting again.
+    await db.execute(
+        update(User)
+        .where(User.id == user.id)
+        .where(or_(User.deep_analysis_last_reset.is_(None), User.deep_analysis_last_reset < start_of_utc_day(now)))
+        .values(deep_analysis_count=0, deep_analysis_last_reset=now)
+    )
+    result = await db.execute(
+        update(User)
+        .where(User.id == user.id, User.deep_analysis_count < limit)
+        .values(deep_analysis_count=User.deep_analysis_count + 1, deep_analysis_last_reset=now)
+        .returning(User.deep_analysis_count)
+    )
+    reserved = result.scalar_one_or_none()
+    await db.commit()
+    await db.refresh(user)
+    if reserved is None:
+        raise _deep_analysis_limit_error(user.plan_type)
 
-    return True
 
-async def increment_deep_analysis_usage(user: User, db: AsyncSession):
-    """
-    Increments the usage user counter.
-    """
-    user.deep_analysis_count += 1
-    user.deep_analysis_last_reset = datetime.now(timezone.utc)
-    db.add(user)
+async def release_deep_analysis(user: User, db: AsyncSession) -> None:
+    """Give back a reservation for an analysis that failed or came back partial."""
+    from sqlalchemy import update
+
+    await db.execute(
+        update(User)
+        .where(User.id == user.id, User.deep_analysis_count > 0)
+        .values(deep_analysis_count=User.deep_analysis_count - 1)
+    )
     await db.commit()

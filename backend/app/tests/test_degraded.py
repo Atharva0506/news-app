@@ -93,3 +93,34 @@ async def test_report_text_has_real_line_breaks(client, session, monkeypatch):
     assert "\\n" not in report  # no literal backslash-n shown to the user
     assert report.startswith("**Deep Analysis Report**\n\n")
     assert "**Summary**: short\n\n" in report
+
+
+async def test_deep_analysis_reservation_is_atomic(client, session, test_engine):
+    """Five parallel reservations by one Pro user: exactly three succeed."""
+    import asyncio
+
+    from fastapi import HTTPException
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+    from app.core.plan_checker import reserve_deep_analysis
+
+    email, _ = await register_and_login(client)
+    await set_plan(session, email, "pro")
+    make_session = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
+
+    async def attempt():
+        async with make_session() as s:
+            user = (await s.execute(select(User).where(User.email == email))).scalars().one()
+            try:
+                await reserve_deep_analysis(user, s)
+                return True
+            except HTTPException as e:
+                assert e.status_code == 403
+                return False
+
+    results = await asyncio.gather(*(attempt() for _ in range(5)))
+    assert results.count(True) == 3
+
+    user = (await session.execute(select(User).where(User.email == email))).scalars().one()
+    await session.refresh(user)
+    assert user.deep_analysis_count == 3

@@ -28,9 +28,9 @@ from app.services.ai_agents.run_log import agent_run, metered_tokens
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.output_parsers import StrOutputParser
 from app.core.plan_checker import (
-    assert_deep_analysis_access,
     assert_token_budget,
-    increment_deep_analysis_usage,
+    release_deep_analysis,
+    reserve_deep_analysis,
 )
 
 logger = logging.getLogger("app.api.ai")
@@ -80,16 +80,15 @@ async def process_article(
     if not article.content and not article.description:
         raise HTTPException(status_code=400, detail="Article content or description is required for analysis.")
 
-    await assert_deep_analysis_access(current_user, db)
+    # Taken now, so parallel requests cannot exceed the daily limit.
+    await reserve_deep_analysis(current_user, db)
 
     # Check cache first — avoid re-analyzing the same article
     cache_key = f"analysis:{article.id}"
     cached_result = await cache.get(cache_key)
     if cached_result:
         logger.info("Cache HIT for article %s", article.id)
-        # Still need to count usage even from cache
-        await increment_deep_analysis_usage(current_user, db)
-        await db.commit()
+        # A cached analysis still counts as one of today's analyses (reserved above).
 
         async def cached_stream():
             yield f"data: {json.dumps({'status': 'starting', 'message': 'Loading cached analysis...'})}\n\n"
@@ -115,6 +114,7 @@ async def process_article(
 
         yield f"data: {json.dumps({'status': 'starting', 'message': 'Initializing AI Agents...'})}\n\n"
 
+        settled = False  # True once the reservation is kept or given back
         try:
             accumulated_state = initial_state.copy()
             degraded_steps: List[str] = []
@@ -143,10 +143,11 @@ async def process_article(
                 tokens_used=max(estimated_tokens, 100)
             )
             db.add(log)
-            # A partial result does not use up one of the user's daily analyses.
-            if not degraded_steps:
-                await increment_deep_analysis_usage(current_user, db)
             await db.commit()
+            # A partial result does not use up one of the user's daily analyses.
+            if degraded_steps:
+                await release_deep_analysis(current_user, db)
+            settled = True
 
             final_data = {
                 "id": article.id,
@@ -186,6 +187,11 @@ async def process_article(
             yield f"data: {json.dumps({'status': 'complete', 'article': final_data})}\n\n"
 
         except Exception as e:
+            if not settled:
+                try:
+                    await release_deep_analysis(current_user, db)
+                except Exception as release_error:
+                    logger.error("Could not release deep analysis: %s", type(release_error).__name__)
             status_code, detail = handle_ai_error(e)
             yield f"data: {json.dumps({'status': 'error', 'error_code': detail.get('error_code'), 'message': detail.get('message')})}\n\n"
 
