@@ -14,7 +14,7 @@ async def test_onboarding_flow(client: AsyncClient, db: AsyncSession):
         "password": "password123",
         "full_name": "Onboarding Tester"
     }
-    response = await client.post("/auth/register", json=reg_data)
+    response = await client.post("/api/v1/auth/register", json=reg_data)
     assert response.status_code == 200
 
     # 2. Login
@@ -22,13 +22,13 @@ async def test_onboarding_flow(client: AsyncClient, db: AsyncSession):
         "username": email,
         "password": "password123"
     }
-    response = await client.post("/auth/login", data=login_data)
+    response = await client.post("/api/v1/auth/login", data=login_data)
     assert response.status_code == 200
     token = response.json()["access_token"]
     headers = {"Authorization": f"Bearer {token}"}
 
     # 3. Check Initial State
-    response = await client.get("/auth/me", headers=headers)
+    response = await client.get("/api/v1/auth/me", headers=headers)
     assert response.status_code == 200
     user = response.json()
     assert user["onboarding_completed"] is False
@@ -40,14 +40,14 @@ async def test_onboarding_flow(client: AsyncClient, db: AsyncSession):
         "favorite_keywords": ["tech", "ai", "startups"],
         "summary_style": "detailed"
     }
-    response = await client.post("/onboarding/submit", json=onboarding_data, headers=headers)
+    response = await client.post("/api/v1/onboarding/submit", json=onboarding_data, headers=headers)
     assert response.status_code == 200
     updated_user = response.json()
     assert updated_user["onboarding_completed"] is True
 
     # 5. Verify Feed Generation (Implicitly triggered)
     # The /submit endpoint awaits generation, so feed should be ready.
-    response = await client.get("/news/feed", headers=headers)
+    response = await client.get("/api/v1/news/feed", headers=headers)
     assert response.status_code == 200
     feed = response.json()
     assert isinstance(feed, list)
@@ -57,11 +57,11 @@ async def test_onboarding_flow(client: AsyncClient, db: AsyncSession):
     # 6. Verify Daily Limit (Free User)
     # The user is free.
     # Try searching (should be allowed up to 5 times)
-    search_resp = await client.get("/news/feed?search=python", headers=headers)
+    search_resp = await client.get("/api/v1/news/feed?search=python", headers=headers)
     assert search_resp.status_code == 200
 
     # Verify preferences were saved
-    pref_resp = await client.get("/preferences/", headers=headers)
+    pref_resp = await client.get("/api/v1/preferences/me", headers=headers)
     assert pref_resp.status_code == 200
     prefs = pref_resp.json()
     assert prefs["language"] == "fr"

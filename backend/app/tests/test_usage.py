@@ -3,7 +3,8 @@ from httpx import AsyncClient
 from app.core.config import settings
 
 @pytest.mark.asyncio
-async def test_usage_stats(client: AsyncClient):
+async def test_usage_stats(client: AsyncClient, db):
+    from app.tests.conftest import set_plan
     import uuid
     email = f"usage_{uuid.uuid4()}@example.com"
     # Register
@@ -26,6 +27,9 @@ async def test_usage_stats(client: AsyncClient):
     )
     token = login_res.json()["access_token"]
     headers = {"Authorization": f"Bearer {token}"}
+
+    # Signup starts a trial; the free-plan limit applies once the user is on free.
+    await set_plan(db, email, "free")
 
     # Get usage stats
     response = await client.get(

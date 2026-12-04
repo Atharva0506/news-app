@@ -1,11 +1,15 @@
+import uuid
+
 import pytest
 from httpx import AsyncClient
 
 @pytest.mark.asyncio
 async def test_update_profile(client: AsyncClient):
+    email = f"update_{uuid.uuid4().hex[:12]}@example.com"
+
     # 1. Register
     reg_data = {
-        "email": "update_test@example.com",
+        "email": email,
         "password": "password123",
         "full_name": "Old Name"
     }
@@ -14,7 +18,7 @@ async def test_update_profile(client: AsyncClient):
 
     # 2. Login
     login_data = {
-        "username": "update_test@example.com",
+        "username": email,
         "password": "password123"
     }
     response = await client.post("/api/v1/auth/login", data=login_data)
@@ -37,7 +41,7 @@ async def test_update_profile(client: AsyncClient):
 
     # 6. Login with new password
     login_data_new = {
-        "username": "update_test@example.com",
+        "username": email,
         "password": "newpassword456"
     }
     response = await client.post("/api/v1/auth/login", data=login_data_new)
