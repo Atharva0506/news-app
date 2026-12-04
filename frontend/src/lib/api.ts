@@ -64,34 +64,12 @@ async function fetchWithAuth(endpoint: string, options: RequestInit = {}) {
 
     if (!response.ok) {
       if (response.status === 429) {
-
-        const retryMsg = "";
-        try {
-          await response.clone().json();
-        } catch (_e) {
-          // Rate limit response may not be JSON — ignore parse error
-        }
-
-        toast.error("You’ve hit today’s free AI usage limit. Please try again later or upgrade to Pro.", {
-          description: "AI Limit Reached"
-        });
-
-        throw new ApiError(429, "AI Usage Limit Reached");
+        // Either a daily AI allowance or a per-minute rate limit: show what the server said.
+        const error = await apiErrorFrom(response, "Too many requests. Please try again in a minute.");
+        toast.error(error.message);
+        throw error;
       }
-      const errorData = await response.json().catch(() => ({}));
-
-      if (response.status >= 500) {
-        api.support.reportError({
-          error: errorData.detail || "Unknown 500 Error",
-          url: endpoint,
-          componentStack: "FetchWithAuth Automatic Report"
-        });
-      }
-
-      throw new ApiError(
-        response.status,
-        errorData.detail || "An unexpected error occurred"
-      );
+      throw await apiErrorFrom(response, "An unexpected error occurred");
     }
 
     if (response.status === 204) {
@@ -231,7 +209,6 @@ export const api = {
 
       return fetchWithAuth(`/news/feed?${params.toString()}`);
     },
-    getArticle: (id: string) => fetchWithAuth(`/news/${id}`),
   },
   ai: {
     ask: (data: { question: string; article_id?: string; context?: string }) =>
@@ -271,12 +248,6 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ message, history })
     }),
-    reportError: (data: { error: string; componentStack?: string; url?: string }) =>
-      fetch(`${API_URL}/support/report-error`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(data)
-      }).catch(err => console.error("Failed to report error:", err))
   },
   chat: {
     list: () => fetchWithAuth("/chat/"),
