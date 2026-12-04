@@ -4,7 +4,7 @@
 [![Health Check](https://github.com/Atharva0506/news-app/actions/workflows/health-check.yml/badge.svg)](https://github.com/Atharva0506/news-app/actions/workflows/health-check.yml)
 ![Python](https://img.shields.io/badge/Python-3.11-blue?logo=python)
 ![React](https://img.shields.io/badge/React-18-61DAFB?logo=react)
-![FastAPI](https://img.shields.io/badge/FastAPI-0.115-009688?logo=fastapi)
+![FastAPI](https://img.shields.io/badge/FastAPI-0.165-009688?logo=fastapi)
 ![LangGraph](https://img.shields.io/badge/LangGraph-Agents-orange)
 ![Solana](https://img.shields.io/badge/Solana-Payments-9945FF?logo=solana)
 ![License](https://img.shields.io/badge/License-MIT-green)
@@ -59,7 +59,7 @@ graph TB
         Gemini[Google Gemini 2.5 Flash]
         Groq[Groq — Llama 3.1 8B Fallback]
         RSS[RSS Feeds<br/>News Data]
-        Solana[Solana Devnet<br/>Payments]
+        Solana[Solana<br/>devnet or mainnet]
         Resend[Resend<br/>Email]
     end
 
@@ -94,7 +94,7 @@ graph LR
     end
 
     subgraph Render["Render — Backend"]
-        Docker["Docker Container<br/>Gunicorn + Uvicorn"]
+        Docker["Python web service<br/>Gunicorn + Uvicorn<br/>alembic upgrade on start"]
         Health["/health Endpoint<br/>Keep-Alive Ping"]
     end
 
@@ -226,8 +226,9 @@ graph LR
         Deps_F[npm install]
         Lint_F[ESLint]
         TSC[TypeScript Check]
+        Test_F[Vitest Unit Tests]
         Build[Vite Build]
-        Node --> Deps_F --> Lint_F --> TSC --> Build
+        Node --> Deps_F --> Lint_F --> TSC --> Test_F --> Build
     end
 
     subgraph Docker_CI["Docker Smoke Test"]
@@ -237,9 +238,9 @@ graph LR
         Build_BE --> Build_FE
     end
 
-    subgraph Deploy["Deployment"]
-        Render_Deploy[Render Auto-Deploy<br/>main branch]
-        Vercel_Deploy[Vercel Auto-Deploy<br/>main branch]
+    subgraph Deploy["Deployment (on push to main, not gated by CI)"]
+        Render_Deploy[Render Auto-Deploy<br/>backend]
+        Vercel_Deploy[Vercel Auto-Deploy<br/>frontend]
     end
 
     Push --> Backend_CI
@@ -248,8 +249,8 @@ graph LR
     PR --> Frontend_CI
     Backend_CI -->|main only| Docker_CI
     Frontend_CI -->|main only| Docker_CI
-    Docker_CI -->|Pass| Render_Deploy
-    Docker_CI -->|Pass| Vercel_Deploy
+    Push -->|main| Render_Deploy
+    Push -->|main| Vercel_Deploy
 
     style Backend_CI fill:#3776AB,stroke:#fff,color:#fff
     style Frontend_CI fill:#F7DF1E,stroke:#333,color:#000
@@ -259,40 +260,45 @@ graph LR
 
 ### AI Agent Pipeline (LangGraph)
 
+`POST /api/v1/ai/process` (Deep Analysis). Code: `backend/app/api/ai.py`, `backend/app/services/ai_agents/`.
+
 ```mermaid
 graph TB
-    Start([Article Input<br/>Title + Content]) --> Collector
+    Req([POST /ai/process<br/>title + text]) --> Reserve{"Reserve 1 of today's<br/>deep analyses<br/>(atomic UPDATE)"}
+    Reserve -->|limit reached| Refused([403 limit])
+    Reserve --> Cache{"article_analyses<br/>SHA-256 of title + text"}
+    Cache -->|hit| Cached([Stored result,<br/>no LLM call])
+    Cache -->|miss| Collector
 
-    subgraph Pipeline["LangGraph StateGraph"]
-        Collector["🔍 Collector Node<br/>Quality Filter"]
-        Classifier["🏷️ Classifier Node<br/>Category + Sentiment + Tags"]
-        Summarizer["📝 Summarizer Node<br/>Short + Detailed Summary"]
-        BiasAnalyzer["⚖️ Bias Analyzer<br/>Premium Only"]
-
+    subgraph Pipeline["LangGraph StateGraph — one shared time budget (LLM_REQUEST_BUDGET_SECONDS)"]
+        Collector["Collector<br/>quality score"]
+        Classifier["Classifier<br/>category · sentiment · tags"]
+        Summarizer["Summarizer<br/>short + detailed"]
+        Bias["Bias analyzer<br/>score + explanation"]
         Collector -->|"quality ≥ 0.3"| Classifier
-        Collector -->|"quality < 0.3"| Rejected([❌ Rejected<br/>Low Quality])
-        Classifier --> Summarizer
-        Summarizer --> BiasAnalyzer
+        Collector -->|"quality < 0.3"| LowQ([Stop: low quality])
+        Classifier --> Summarizer --> Bias
     end
 
-    subgraph LLM["LLM Layer — Auto Fallback"]
+    subgraph Call["Every LLM call (llm_manager.invoke / stream_text)"]
         direction LR
-        Gemini["Google Gemini 2.5 Flash<br/>Primary"]
-        Groq["Groq Llama 3.1 8B<br/>Fallback"]
-        Gemini -->|"Rate Limited / Error"| Groq
+        Gemini["Gemini<br/>(keys rotate)"] -->|"timeout · 429 · 5xx ·<br/>connection · bad JSON"| Groq["Groq"]
+        Groq -->|fails too| Fail["LLMUnavailableError(code)"]
     end
 
-    BiasAnalyzer --> Output([✅ Processed Article<br/>Category · Sentiment · Summary · Bias])
+    Pipeline -.->|each node| Call
+    Fail -.->|node returns placeholders<br/>+ adds itself to state.degraded| Pipeline
+    Call -.->|one row per call| Log[("agent_runs<br/>provider · model · latency ·<br/>tokens · fallback · error code")]
 
-    Pipeline -.->|"Each node uses"| LLM
+    Bias --> Done{degraded?}
+    Done -->|no| Store([Store in article_analyses,<br/>keep the reservation])
+    Done -->|yes| Partial(["Partial analysis note,<br/>not stored, reservation given back"])
 
     style Pipeline fill:#1a1a2e,stroke:#e94560,color:#fff
-    style LLM fill:#0f3460,stroke:#16213e,color:#fff
-    style Rejected fill:#e94560,stroke:#fff,color:#fff
-    style Output fill:#00b894,stroke:#fff,color:#fff
+    style Call fill:#0f3460,stroke:#16213e,color:#fff
 ```
 
-### Authentication Flow (JWT + Refresh Token Rotation)
+### Authentication Flow (JWT access + refresh tokens)
 
 ```mermaid
 sequenceDiagram
@@ -318,11 +324,11 @@ sequenceDiagram
     API->>DB: Fetch user, check plan limits
     API-->>Client: News data
 
-    Note over Client,API: Token Refresh (Rotation)
-    Client->>API: POST /auth/refresh {refresh_token}
-    API->>API: Validate refresh token
+    Note over Client,API: Token Refresh (on 401)
+    Client->>API: POST /auth/refresh {refresh_token} (JSON body)
+    API->>API: Validate refresh token (refresh claim)
     API-->>Client: {new_access_token, new_refresh_token}
-    Note right of Client: Old refresh token is<br/>invalidated (rotation)
+    Note right of Client: Tokens are stateless JWTs: an old<br/>refresh token stays valid until it expires
 ```
 
 ### Solana Payment Flow
@@ -386,6 +392,96 @@ Configuration only, no code change. Both sides must name the same network; if th
 
 The backend refuses to start if the RPC URL names a different network than `SOLANA_NETWORK`, or if `REAL` mode has no valid merchant address. The public mainnet RPC is rate-limited, which is why both RPC URLs should point at a provider.
 
+## Agent reliability
+
+### One policy for every LLM call
+
+All LLM calls (pipeline nodes, Ask AI, daily briefing, support chat) go through `backend/app/services/ai_agents/llm_manager.py`:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `LLM_TIMEOUT_SECONDS` | `20` | Each attempt is cut off after this long. The SDKs' own retries are off (`max_retries=0`), so they cannot outlast it. |
+| `LLM_MAX_ATTEMPTS` | `2` | Attempts per call: Gemini first (API keys rotate), then Groq. |
+| `LLM_REQUEST_BUDGET_SECONDS` | `60` | Total time for all LLM calls of one HTTP request. Once it is spent, the remaining calls fail fast with `budget_exhausted`. |
+| `LLM_RATE_LIMIT_COOLDOWN_SECONDS` | `60` | A provider that answered 429 is skipped for this long, then tried again. |
+
+- **What falls back:** a timeout, 429/quota error, 5xx, connection error or unparsable model output on Gemini moves the call to Groq.
+- **Streams:** a stream falls back only before its first chunk. After that the user has seen part of an answer, so a failure ends the stream with an error instead of starting a different answer.
+- **Errors to clients:** short codes such as `AI_TIMEOUT` or `AI_RATE_LIMIT`, never the provider's exception text.
+
+### Failure handling in the pipeline
+
+- A node whose call fails, or whose JSON lacks the fields it needs, returns placeholders ("Summary unavailable.", `bias_score: null`) and adds its name to `state.degraded`.
+- `/ai/process` then returns `degraded: true` and `degraded_steps`, the report starts with a "Partial analysis" note, the result is not cached, and it does not count toward the daily limit.
+- Only complete results are stored in `article_analyses`. That table is keyed by SHA-256 of the title and text, so one article is analysed once for everyone, and a client cannot attach a result to text it did not send.
+
+### Run log and admin reports
+
+Every LLM call writes one row to `agent_runs`: run id, endpoint, node, article id, provider, model, latency, input/output tokens, attempts, whether the fallback was used and why, and an error code. It stores no prompts, outputs, article text or user identifiers. Two superuser-only endpoints read it:
+
+- `GET /api/v1/admin/agent-runs/failures?days=7`: calls that failed or only succeeded through the fallback.
+- `GET /api/v1/admin/agent-runs/daily?days=30`: calls, failures, fallbacks, tokens and average latency per UTC day and provider. `cost_usd` is filled only when you set `GEMINI_USD_PER_MTOK_INPUT/OUTPUT` and `GROQ_USD_PER_MTOK_INPUT/OUTPUT`; otherwise it is `null`.
+
+## Usage limits (enforced by the API)
+
+| Limit | Free | Trial (3 days) | Pro |
+|---|---|---|---|
+| AI tokens per UTC day (Ask AI, daily briefing, support chat) | 1,000 | 10,000 | 10,000 |
+| Deep analyses per UTC day | 0 | 1 | 3 |
+| Feed refreshes per UTC day | 1 | unlimited | unlimited |
+
+- The token meter counts tokens the model generates, using the provider's count when it reports one. It is checked before each call, so one call can end slightly over the limit.
+- A deep analysis is reserved with one conditional `UPDATE ... WHERE count < limit`, so parallel requests cannot exceed the limit. A partial or failed analysis gives its reservation back.
+- Per-IP rate limits: login and register 5/minute, support chat 10/minute.
+
+## Security notes
+
+- **Prompt injection.** Instructions are in the system message. Article text, feed headlines, questions and chat turns go in the human message inside `<article>`, `<context>`, `<question>` or `<news>` tags, which the text cannot close early. The model is told to treat tagged text as data, never reveal its instructions and never output keys. Untrusted text is passed as template values, so braces in it are never parsed. Lengths are capped (article 12k characters, question and chat message 2k). Support-chat history accepts only `user` and `assistant` roles. Tests capture the exact messages sent to the model and check that no configured secret appears in them and that `/ai/ask` never uses another user's feed.
+- **Rendering model output.** LLM answers, saved chats and public shared analyses render through `SafeMarkdown`: raw HTML is dropped, images are not loaded (an injected image URL could leak data), and links keep only `http(s)` and open without a referrer.
+- **Secrets.** Only the merchant's public wallet address is payment config. Keys come from environment variables and are not in the repository or the Docker image. Every log line goes through `redact()`, which removes configured secrets, key and JWT shapes, and `user:password@` in URLs, and masks e-mail addresses.
+- **Auth.** Refresh tokens are sent in the request body and are rejected as access tokens. Expired or invalid tokens get `401`, so the client refreshes. Admin endpoints need `is_superuser`, which no API can set.
+- **Payments.** See [What `/payments/verify` checks](#solana-payment-flow).
+
+## Backups and restore
+
+This repository does not configure backups. The production database is on Neon.
+
+- **Neon restore.** Neon can restore a branch to an earlier point in time within your project's history retention window. The length of that window depends on your Neon plan; check it in the Neon console under the project's settings before relying on it.
+- **Manual dump.** With a direct (non-pooled) connection string from the Neon console:
+
+  ```bash
+  pg_dump "$DIRECT_DATABASE_URL" --format=custom --no-owner --file=newsai-$(date +%F).dump
+  ```
+
+- **Restore into an empty database:**
+
+  ```bash
+  pg_restore --no-owner --dbname="$TARGET_DATABASE_URL" newsai-YYYY-MM-DD.dump
+  ```
+
+  Then run `alembic upgrade head` from `backend/` if the code is newer than the dump.
+
+A dump contains users' e-mail addresses and password hashes. Never commit it or upload it as a CI artifact, and store it encrypted.
+
+## Incidents and fixes
+
+Problems found in production or in review, and the commits that fixed them.
+
+| Problem | Fix | Commit |
+|---|---|---|
+| Gemini calls failed with `DEADLINE_EXCEEDED` (504) under a 10 s request timeout. | Timeout raised to 30 s; timeout errors handled and retried. | [`fcfa4dd`](https://github.com/Atharva0506/news-app/commit/fcfa4dd) |
+| Streaming answers had no fallback when Gemini failed. | Groq fallback for streams. | [`ec6bf17`](https://github.com/Atharva0506/news-app/commit/ec6bf17) |
+| The feed hung when an RSS source never answered. | Strict timeouts on RSS fetches. | [`927c7f2`](https://github.com/Atharva0506/news-app/commit/927c7f2) |
+| Production ran payments in `TEST` mode, so anyone could get Pro without paying, and `REAL` verification trusted the client's amount. | `TEST` is refused when `APP_ENV=production`; verification checks the server-side price, the reference key, the signer, the time and the network. | [`99c1714`](https://github.com/Atharva0506/news-app/commit/99c1714), [`b0d1128`](https://github.com/Atharva0506/news-app/commit/b0d1128) |
+| Pro never expired. | Expired trials and Pro plans are downgraded on each request. | [`f0d0e30`](https://github.com/Atharva0506/news-app/commit/f0d0e30) |
+| Migrations never ran on deploy, and cancelling a payment returned 500 (enum value missing). | Migrations run on start; additive enum migration. | [`21dd887`](https://github.com/Atharva0506/news-app/commit/21dd887), [`35a0b77`](https://github.com/Atharva0506/news-app/commit/35a0b77) |
+| The backend did not import on Python 3.11 (CI and Docker), and failing backend tests did not block CI. | Fixed the f-string; tests now gate the pipeline. | [`6470eff`](https://github.com/Atharva0506/news-app/commit/6470eff), [`9fd0505`](https://github.com/Atharva0506/news-app/commit/9fd0505) |
+| One Gemini 429 sent every request to Groq for the rest of the day; timeouts never fell back; per-node timeouts were ignored. | One timeout, retry and budget policy with a cooldown instead of a day-long switch. | [`5c1eb92`](https://github.com/Atharva0506/news-app/commit/5c1eb92) |
+| A failed pipeline step returned filler that looked real (bias 0.0 = "neutral"), which was cached and charged to the user. | Degraded steps are marked, not cached and not charged. | [`09b5a83`](https://github.com/Atharva0506/news-app/commit/09b5a83) |
+| Token limits existed only in the UI, and parallel requests could exceed the deep-analysis limit. | Server-side token limits and an atomic reservation. | [`41baabc`](https://github.com/Atharva0506/news-app/commit/41baabc), [`687e7ce`](https://github.com/Atharva0506/news-app/commit/687e7ce) |
+| A 304 from an RSS source removed it from the feed, and the empty feed was cached. | Keep the last articles on 304; never cache an empty feed. | [`7949ca5`](https://github.com/Atharva0506/news-app/commit/7949ca5) |
+| `/health` answered 200 with the database down, and the scheduled check passed on "degraded". | 503 without a database; the workflow fails and opens an issue. | [`d1a75bb`](https://github.com/Atharva0506/news-app/commit/d1a75bb), [`869d9c1`](https://github.com/Atharva0506/news-app/commit/869d9c1) |
+
 ## 🚀 Key Features
 
 ### News & AI
@@ -393,7 +489,7 @@ The backend refuses to start if the RPC URL names a different network than `SOLA
 - **Deep Analysis Agent** — Multi-agent LangGraph pipeline (Collector → Classifier → Summarizer → Bias Analyzer) with **SSE streaming** for instant feedback.
 - **Daily Briefing** — Auto-generated, cached daily summary of your personalized feed with **real-time usage tracking**.
 - **AI Chat Assistant** — Context-aware conversations with smooth scroll-locking and token-by-token streaming.
-- **AI Reliability** — Automatic **Gemini-to-Groq fallback** mechanism to handle rate limits and service interruptions seamlessly.
+- **AI Reliability** — One timeout/retry policy with a per-request time budget, Gemini-to-Groq fallback on timeouts, 429s and errors, partial results marked as such, and a per-call run log (see [Agent reliability](#agent-reliability)).
 
 ### User Experience
 - **Production-Grade UI** — Clean, minimal design inspired by Stripe, Linear, and Vercel. Dark/light mode, custom scrollbars, micro-animations.
@@ -406,12 +502,12 @@ The backend refuses to start if the RPC URL names a different network than `SOLA
 ### Payments & Auth
 - **Solana Payments** — On-chain subscription via Phantom/Solflare wallets; devnet or mainnet by configuration, verified server-side against a priced, reference-bound intent.
 - **Tiered Plans** — Free (with 3-day Pro trial), Pro with higher limits and advanced features.
-- **Secure Auth** — JWT with access/refresh token rotation, email verification, password reset.
-- **Account Management** — Edit profile, change password, soft-delete with 7-day recovery.
+- **Auth** — JWT access and refresh tokens (refresh tokens are rejected as access tokens); e-mail verification and password reset behind feature flags.
+- **Account Management** — Edit profile, change password, soft delete (the account stops working 7 days after deletion is requested).
 
 ### Developer
 - **AI Support Bot** — Floating chat widget with streaming responses for instant assistance.
-- **Real-time Usage Tracking** — Live-updating token and request meters with plan-based limits (no page refresh required).
+- **Usage Tracking** — Token and deep-analysis meters with plan limits that the server enforces before each AI call.
 - **Billing History** — Full payment transaction log with Solana explorer links.
 
 ## 🛠️ Tech Stack
