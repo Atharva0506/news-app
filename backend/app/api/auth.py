@@ -283,7 +283,6 @@ async def update_user_me(
     """
     Update own user (full_name, password).
     """
-    current_user_data = current_user.model_dump()
     user_in = {}
     if password is not None:
         user_in["password"] = password
