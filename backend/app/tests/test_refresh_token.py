@@ -36,5 +36,16 @@ async def test_access_token_cannot_be_used_to_refresh(client):
 async def test_refresh_token_is_not_an_access_token(client):
     tokens = await _tokens(client)
     headers = {"Authorization": f"Bearer {tokens['refresh_token']}"}
-    assert (await client.get(f"{API}/auth/me", headers=headers)).status_code == 403
+    assert (await client.get(f"{API}/auth/me", headers=headers)).status_code == 401
     assert (await client.get(f"{API}/auth/me", headers={"Authorization": f"Bearer {tokens['access_token']}"})).status_code == 200
+
+
+async def test_expired_or_invalid_access_token_gets_401_so_the_client_refreshes(client):
+    from datetime import timedelta
+    from app.core import security
+
+    expired = security.create_access_token("00000000-0000-0000-0000-000000000000", expires_delta=timedelta(minutes=-1))
+    for token in (expired, "not-a-jwt"):
+        res = await client.get(f"{API}/auth/me", headers={"Authorization": f"Bearer {token}"})
+        assert res.status_code == 401
+        assert res.headers["www-authenticate"] == "Bearer"

@@ -34,13 +34,15 @@ async def get_current_user(
             token, settings.SECRET_KEY, algorithms=[security.ALGORITHM]
         )
         token_data = TokenPayload(**payload)
-        # A refresh token only buys a new access token; it is not one itself.
-        if token_data.sub is None or payload.get("refresh"):
-            raise HTTPException(status_code=403, detail="Could not validate credentials")
     except (JWTError, ValidationError):
+        token_data, payload = None, {}
+    # Expired, invalid, or a refresh token (which only buys a new access token):
+    # 401, so the client knows to refresh or sign in again.
+    if token_data is None or token_data.sub is None or payload.get("refresh"):
         raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
+            status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Could not validate credentials",
+            headers={"WWW-Authenticate": "Bearer"},
         )
 
     # In Pydantic v2/SQLAlchemy, get might not work with Async. Use select.
