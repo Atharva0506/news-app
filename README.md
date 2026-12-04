@@ -335,27 +335,56 @@ sequenceDiagram
     participant Solana as Solana Network
     participant DB as PostgreSQL
 
-    User->>API: POST /payments/create {amount, plan}
-    API->>DB: Create PENDING transaction
-    API-->>User: {payment_id, merchant_address, reference}
+    User->>API: POST /payments/create {plan}
+    API->>DB: Create PENDING intent (price in lamports from server config, reference key)
+    API-->>User: {payment_id, merchant address, amount_lamports, reference, network}
 
-    User->>Wallet: Prompt: Send SOL to merchant
+    User->>Wallet: Transfer amount_lamports to merchant, reference key attached
     Wallet->>Solana: Submit transaction
     Solana-->>Wallet: Transaction signature
-    Wallet-->>User: Signature confirmed
 
-    User->>API: POST /payments/verify {payment_id, signature}
-    API->>Solana: Verify transaction on-chain
-    Solana-->>API: Transaction confirmed ✓
-    API->>DB: Update tx → COMPLETED
-    API->>DB: Create Subscription (30 days)
-    API->>DB: Upgrade user → Pro plan
-    API-->>User: Payment verified, Pro activated ✓
+    User->>API: POST /payments/verify {payment_id, signature, sender_address}
+    API->>Solana: getTransaction (confirmed)
+    alt transfer matches the intent
+        API->>DB: tx → COMPLETED, Subscription (30 days), user → Pro
+        API-->>User: 200 transaction
+    else not confirmed yet
+        API-->>User: 202 {status: "pending"} (browser retries)
+    else does not match
+        API-->>User: 400 (reason logged server-side)
+    end
 
     Note over User,DB: If user rejects wallet prompt
     User->>API: POST /payments/cancel {payment_id}
     API->>DB: Update tx → CANCELLED
 ```
+
+**What `/payments/verify` checks** (`backend/app/core/solana.py`):
+
+- a System Program transfer **signed by `sender_address`**, to the merchant wallet, of **at least the intent's `amount_lamports`** (the price comes from `PRO_PLAN_PRICE_SOL`, never from the client)
+- the transfer instruction includes the intent's **reference key**, so an unrelated, old or someone else's transfer to the merchant can't be claimed
+- the transaction succeeded, at `confirmed` commitment, and landed **after the intent was created**
+- the RPC's genesis hash matches `SOLANA_NETWORK`
+- each signature can complete only one intent; the intent row is locked during verification
+- the wait for confirmation is bounded (`PAYMENT_VERIFY_WAIT_SECONDS`); after that the API answers `202 pending`
+- if the browser lost the signature, verifying with just `payment_id` and `sender_address` finds the transfer by its reference key
+
+`SOLANA_MODE=TEST` simulates payments for local development and is **refused at startup when `APP_ENV=production`**.
+
+### Switching from devnet to mainnet
+
+Configuration only, no code change. Both sides must name the same network; if they differ, the Pricing page disables payments.
+
+| Where | Variable | Devnet (local) | Mainnet |
+|---|---|---|---|
+| Backend | `SOLANA_MODE` | `TEST` or `REAL` | `REAL` |
+| Backend | `SOLANA_NETWORK` | `devnet` | `mainnet-beta` |
+| Backend | `SOLANA_RPC_URL` | `https://api.devnet.solana.com` | provider URL, e.g. Helius or QuickNode (server-side; may contain an API key) |
+| Backend | `SOLANA_MERCHANT_WALLET` | public address | public address you control on mainnet |
+| Frontend | `VITE_SOLANA_NETWORK` | `devnet` | `mainnet-beta` |
+| Frontend | `VITE_SOLANA_RPC_URL` | empty | provider URL with a **separate** key. It ships in public JavaScript, so restrict it to your domain if the provider supports that. |
+
+The backend refuses to start if the RPC URL names a different network than `SOLANA_NETWORK`, or if `REAL` mode has no valid merchant address. The public mainnet RPC is rate-limited, which is why both RPC URLs should point at a provider.
 
 ## 🚀 Key Features
 
@@ -375,7 +404,7 @@ sequenceDiagram
 - **PWA Support** — Installable, offline-ready progressive web app.
 
 ### Payments & Auth
-- **Solana Payments** — On-chain subscription via Phantom/Solflare wallets (Devnet or Mainnet).
+- **Solana Payments** — On-chain subscription via Phantom/Solflare wallets; devnet or mainnet by configuration, verified server-side against a priced, reference-bound intent.
 - **Tiered Plans** — Free (with 3-day Pro trial), Pro with higher limits and advanced features.
 - **Secure Auth** — JWT with access/refresh token rotation, email verification, password reset.
 - **Account Management** — Edit profile, change password, soft-delete with 7-day recovery.
@@ -414,7 +443,7 @@ sequenceDiagram
 
 ### Prerequisites
 - Node.js (v18+) & pnpm
-- Python (v3.10+)
+- Python 3.11 (the version CI tests)
 - PostgreSQL
 - Redis (Optional, for production caching)
 
@@ -426,6 +455,7 @@ python -m venv venv
 source venv/bin/activate  # Windows: venv\Scripts\activate
 pip install -r requirements.txt
 cp .env.example .env      # Fill in your API keys
+alembic upgrade head      # create / migrate the database schema
 uvicorn app.main:app --reload
 ```
 API docs: `http://localhost:8000/docs`
