@@ -17,6 +17,10 @@ A next-generation AI-powered news platform that aggregates, classifies, and summ
 > [!NOTE]
 > This app uses **Free Tier APIs** for the LLM (Google Gemini) and news data (RSS + GDELT). You may encounter rate limits or slow responses during peak usage. Thanks for understanding!
 
+## 🎬 Demo
+
+> **[Watch the Live Demo →](https://newsai.atharvanaik.me/)**
+
 ## 🏗️ Architecture
 
 ### Application Architecture
