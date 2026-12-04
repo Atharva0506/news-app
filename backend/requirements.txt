@@ -40,7 +40,6 @@ feedparser==6.0.14
 
 # Utilities
 httpx==0.29.0
-fastapi-mail==1.6.8
 resend==2.56.3
 ratelimit==2.2.1
 slowapi==0.1.10
