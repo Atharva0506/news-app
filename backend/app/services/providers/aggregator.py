@@ -1,5 +1,5 @@
 """
-News Aggregator — combines RSS + GDELT into a single feed.
+News Aggregator — combines the RSS feeds into a single deduplicated feed.
 
 Features:
 - Deduplication by URL

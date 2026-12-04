@@ -15,7 +15,7 @@ A next-generation AI-powered news platform that aggregates, classifies, and summ
 👉 **Blog Post:** [https://atharvanaik.me/posts/news-ai](https://atharvanaik.me/posts/news-ai)
 
 > [!NOTE]
-> This app uses **Free Tier APIs** for the LLM (Google Gemini) and news data (RSS + GDELT). You may encounter rate limits or slow responses during peak usage. Thanks for understanding!
+> This app uses **Free Tier APIs** for the LLMs (Google Gemini, with Groq as fallback) and public RSS feeds for news. You may encounter rate limits or slow responses during peak usage. Thanks for understanding!
 
 ## 🎬 Demo
 
@@ -389,7 +389,7 @@ The backend refuses to start if the RPC URL names a different network than `SOLA
 ## 🚀 Key Features
 
 ### News & AI
-- **Smart News Feed** — Aggregates news from RSS feeds and GDELT with category, sentiment, and keyword filtering.
+- **Smart News Feed** — Aggregates news from public RSS feeds (BBC, NPR, TechCrunch, Ars Technica, The Verge) with category, sentiment, and keyword filtering.
 - **Deep Analysis Agent** — Multi-agent LangGraph pipeline (Collector → Classifier → Summarizer → Bias Analyzer) with **SSE streaming** for instant feedback.
 - **Daily Briefing** — Auto-generated, cached daily summary of your personalized feed with **real-time usage tracking**.
 - **AI Chat Assistant** — Context-aware conversations with smooth scroll-locking and token-by-token streaming.
