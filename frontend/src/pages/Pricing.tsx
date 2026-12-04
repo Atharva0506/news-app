@@ -1,44 +1,58 @@
 import { useState, useEffect } from "react";
-import { Connection, PublicKey, Transaction, SystemProgram, LAMPORTS_PER_SOL } from "@solana/web3.js";
+import { PublicKey, Transaction, SystemProgram } from "@solana/web3.js";
 import { useWallet, useConnection } from "@solana/wallet-adapter-react";
 import { WalletMultiButton } from "@solana/wallet-adapter-react-ui";
 import { motion } from "framer-motion";
-import { Check, Sparkles, Loader2, CreditCard } from "lucide-react";
+import { Check, Sparkles, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Switch } from "@/components/ui/switch";
 import { Navbar } from "@/components/landing/Navbar";
 import { Footer } from "@/components/landing/Footer";
 import { useAuth } from "@/context/AuthContext";
 import { api } from "@/lib/api";
+import { CLIENT_NETWORK, isMainnet, networkLabel, parseNetwork } from "@/lib/solana";
 import { toast } from "sonner";
 import { useNavigate } from "react-router-dom";
 import { SEOHead } from "@/components/SEOHead";
 
+const VERIFY_ATTEMPTS = 20; // ~1 minute of retries after the transfer is sent
 
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** Ask the backend to verify until it confirms (200), rejects (error), or we give up. */
+async function waitForVerification(data: { payment_id: string; transaction_signature?: string; sender_address?: string }) {
+  for (let attempt = 0; attempt < VERIFY_ATTEMPTS; attempt++) {
+    const result = await api.payments.verify(data);
+    if (result?.status !== "pending") return true;
+    await sleep((result.retry_after_seconds ?? 3) * 1000);
+  }
+  return false;
+}
 
 export default function Pricing() {
   const { user, refreshProfile } = useAuth();
   const [isProcessing, setIsProcessing] = useState<string | null>(null); // Plan Name
   const navigate = useNavigate();
 
-  // Dynamic Pricing State
+  // Pricing and network come from the backend; the wallet's network from VITE_SOLANA_NETWORK.
   const [solPrice, setSolPrice] = useState<number | null>(null);
-  const [solNetwork, setSolNetwork] = useState<string>("devnet");
+  const [solNetwork, setSolNetwork] = useState<string | null>(null);
+  const [paymentMode, setPaymentMode] = useState<string | null>(null);
 
   useEffect(() => {
-    // Fetch pricing and network config from backend
     api.payments.getConfig()
       .then(config => {
         setSolPrice(config.pro_plan_price);
         setSolNetwork(config.solana_network);
+        setPaymentMode(config.mode ?? null);
       })
       .catch(err => {
         console.error("Failed to load payment config:", err);
-        // Fallback to loading state or handle error
         toast.error("Could not load pricing information");
       });
   }, []);
+
+  // A wallet on one network can't pay an intent verified on another.
+  const networkMismatch = paymentMode === "REAL" && solNetwork !== null && parseNetwork(solNetwork) !== CLIENT_NETWORK;
 
   const isProActive = user?.plan_type === 'pro' && user?.premium_expiry && new Date(user.premium_expiry) > new Date();
 
@@ -87,6 +101,12 @@ export default function Pricing() {
   const { connection } = useConnection();
   const { publicKey, sendTransaction } = useWallet();
 
+  const finishUpgrade = async (planName: string, suffix = "") => {
+    await refreshProfile();
+    toast.success(`Subscribed to ${planName}${suffix}!`);
+    navigate("/dashboard");
+  };
+
   const handleSubscribe = async (plan: typeof plans[0]) => {
     if (!user) {
       toast.error("Please login first");
@@ -101,8 +121,10 @@ export default function Pricing() {
       toast.info("You already have an active Pro subscription. Wait until it expires to renew.");
       return;
     }
-
-    // 1. Check Wallet Connection
+    if (networkMismatch) {
+      toast.error(`Payments run on ${networkLabel(solNetwork)}, but this site's wallet is set to ${networkLabel(CLIENT_NETWORK)}.`);
+      return;
+    }
     if (!publicKey || !connection) {
       toast.error("Please connect your wallet to continue.");
       return;
@@ -110,100 +132,68 @@ export default function Pricing() {
 
     setIsProcessing(plan.name);
     try {
-      // 1. Create Payment Intent
-      const amount = plan.monthlyPrice;
-      // Pass the plan ID to the backend
-      const intent = await api.payments.createIntent(amount, plan.id);
+      // The server prices the intent and issues a one-off reference key.
+      const intent = await api.payments.createIntent(plan.id);
 
       if (intent.mode === "TEST") {
         toast.info("Test Mode: Simulating Signature...");
-        await new Promise(r => setTimeout(r, 2000));
-        const signature = intent.reference;
-
-        toast.info("Verifying...");
-        await api.payments.verify({
-          transaction_signature: signature,
-          amount,
-          sender_address: "TEST_WALLET",
-          payment_id: intent.payment_id // Pass payment ID for verification
-        });
-
-        await refreshProfile();
-        toast.success(`Subscribed to ${plan.name} (Test Mode)!`);
-        navigate("/dashboard");
-      } else {
-        // REAL / DEVNET MODE
-        if (!publicKey || !connection) {
-          // Double check connection state
-          toast.error("Wallet not connected. Please select a wallet.");
-          return;
-        }
-
-        try {
-          const transaction = new Transaction().add(
-            SystemProgram.transfer({
-              fromPubkey: publicKey,
-              toPubkey: new PublicKey(intent.address),
-              lamports: amount * LAMPORTS_PER_SOL
-            })
-          );
-
-          const { blockhash } = await connection.getLatestBlockhash();
-          transaction.recentBlockhash = blockhash;
-          transaction.feePayer = publicKey;
-
-          // Catch Wallet Signing Errors specifically
-          let signature;
-          try {
-            signature = await sendTransaction(transaction, connection);
-          } catch (walletErr: unknown) {
-            const walletError = walletErr as { message?: string; name?: string };
-            console.log("Wallet Error Details:", walletError);
-            // Handle User Rejection or Plugin Closure (which is effectively a rejection)
-            if (
-              walletError.message?.includes("User rejected") ||
-              walletError.name === "WalletSignTransactionError" ||
-              walletError.name === "WalletSendTransactionError" ||
-              walletError.message?.includes("Plugin Closed")
-            ) {
-              console.log("User rejected signature or closed wallet");
-              toast.warning("Transaction cancelled by user");
-              // Call backend to cancel the intent
-              await api.payments.cancel(intent.payment_id);
-              return;
-            }
-            throw walletErr; // Re-throw other errors
-          }
-
-          toast.info("Transaction sent. Waiting for confirmation...");
-
-          // Use a custom confirming toast or state
-          const confirmation = await connection.confirmTransaction(signature, "confirmed");
-
-          if (confirmation.value.err) {
-            throw new Error("Transaction failed on chain: " + JSON.stringify(confirmation.value.err));
-          }
-
-          toast.info("Verifying with backend...");
-          await api.payments.verify({
-            transaction_signature: signature,
-            amount,
-            sender_address: publicKey.toString(),
-            payment_id: intent.payment_id
-          });
-
-          await refreshProfile();
-          toast.success(`Subscribed to ${plan.name}!`);
-          navigate("/dashboard");
-
-        } catch (err: unknown) {
-          const error = err instanceof Error ? err : new Error("Unknown error");
-          console.error("Solana Error:", error);
-          toast.error("Transaction failed: " + error.message);
-          // Try to record failure if we have a payment_id? (Maybe not needed if we didn't get a signature)
-        }
+        await sleep(1000);
+        await api.payments.verify({ payment_id: intent.payment_id, transaction_signature: intent.reference });
+        await finishUpgrade(plan.name, " (Test Mode)");
+        return;
       }
 
+      // Transfer exactly the server's amount, tagged with the intent's reference key
+      // (Solana Pay style) so the backend can tie this transfer to this intent.
+      const instruction = SystemProgram.transfer({
+        fromPubkey: publicKey,
+        toPubkey: new PublicKey(intent.address),
+        lamports: intent.amount_lamports,
+      });
+      instruction.keys.push({ pubkey: new PublicKey(intent.reference), isSigner: false, isWritable: false });
+
+      const transaction = new Transaction().add(instruction);
+      const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash();
+      transaction.recentBlockhash = blockhash;
+      transaction.feePayer = publicKey;
+
+      let signature: string;
+      try {
+        signature = await sendTransaction(transaction, connection);
+      } catch (walletErr: unknown) {
+        const walletError = walletErr as { message?: string; name?: string };
+        if (
+          walletError.message?.includes("User rejected") ||
+          walletError.name === "WalletSignTransactionError" ||
+          walletError.name === "WalletSendTransactionError" ||
+          walletError.message?.includes("Plugin Closed")
+        ) {
+          toast.warning("Transaction cancelled by user");
+          await api.payments.cancel(intent.payment_id);
+          return;
+        }
+        throw walletErr;
+      }
+
+      toast.info("Transaction sent. Waiting for confirmation...");
+      try {
+        await connection.confirmTransaction({ signature, blockhash, lastValidBlockHeight }, "confirmed");
+      } catch (confirmErr) {
+        // The backend checks the chain itself; a flaky browser RPC shouldn't stop that.
+        console.warn("Client-side confirmation failed; continuing with backend verification", confirmErr);
+      }
+
+      toast.info("Verifying payment...");
+      const verified = await waitForVerification({
+        payment_id: intent.payment_id,
+        transaction_signature: signature,
+        sender_address: publicKey.toBase58(),
+      });
+      if (!verified) {
+        toast.warning("Payment sent but not confirmed yet. Check Billing History in a few minutes.");
+        return;
+      }
+      await finishUpgrade(plan.name);
     } catch (error: unknown) {
       const err = error as { message?: string };
       console.error("Payment Flow Error:", error);
@@ -215,7 +205,7 @@ export default function Pricing() {
           }
         });
       } else {
-        toast.error(err.message || "Payment initialization failed");
+        toast.error(err.message || "Payment failed");
       }
     } finally {
       setIsProcessing(null);
@@ -252,21 +242,24 @@ export default function Pricing() {
               Start free and scale as you grow. No hidden fees, cancel anytime.
             </p>
 
-            {/* Solana Network Notice */}
-            {/* Solana Network Notice */}
-            {/* Solana Network Notice */}
+            {/* Solana network notice */}
             {solNetwork && (
               <div className="flex flex-col items-center gap-2 mb-6">
-                <div className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium ${solNetwork === "mainnet"
+                <div className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium ${isMainnet(solNetwork)
                   ? "bg-green-500/10 border border-green-500/20 text-green-600"
                   : "bg-yellow-500/10 border border-yellow-500/20 text-yellow-500"
                   }`}>
                   <span>
-                    {solNetwork === "mainnet"
+                    {isMainnet(solNetwork)
                       ? "✅ Payments are running on Mainnet (real payments)"
-                      : "⚠️ Payments are running on Devnet (testing mode)"}
+                      : `⚠️ Payments are running on ${networkLabel(solNetwork)} (testing mode)`}
                   </span>
                 </div>
+                {networkMismatch && (
+                  <p className="text-sm text-destructive">
+                    Payments are unavailable: the site's wallet network ({networkLabel(CLIENT_NETWORK)}) doesn't match the server ({networkLabel(solNetwork)}).
+                  </p>
+                )}
                 <a href="/solana-guide" className="text-sm text-muted-foreground hover:text-accent underline">
                   New to Solana? Read our Payment Guide
                 </a>
@@ -321,6 +314,7 @@ export default function Pricing() {
                   disabled={
                     isProcessing === plan.name ||
                     (plan.monthlyPrice > 0 && !publicKey) ||
+                    (plan.id === "pro" && networkMismatch) ||
                     (plan.id === "pro" && solPrice === null) ||
                     (plan.id === "pro" && isProActive)
                   }

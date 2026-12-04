@@ -2,6 +2,16 @@ import { toast } from "sonner";
 
 export const API_URL = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000/api/v1";
 
+export interface PaymentIntent {
+  payment_id: string;
+  address: string;
+  reference: string;
+  mode: "TEST" | "REAL";
+  amount_sol: number;
+  amount_lamports: number;
+  network: string;
+}
+
 export class ApiError extends Error {
   constructor(public status: number, public message: string) {
     super(message);
@@ -217,11 +227,13 @@ export const api = {
     submit: (data: Record<string, unknown>) => fetchWithAuth("/onboarding/submit", { method: "POST", body: JSON.stringify(data) }),
   },
   payments: {
-    createIntent: (amount: number, plan: string = "pro") => fetchWithAuth("/payments/create", {
+    // The server sets the price; the client only chooses the plan.
+    createIntent: (plan: string = "pro"): Promise<PaymentIntent> => fetchWithAuth("/payments/create", {
       method: "POST",
-      body: JSON.stringify({ amount, plan })
+      body: JSON.stringify({ plan })
     }),
-    verify: (data: { transaction_signature: string; amount: number; sender_address?: string; payment_id?: string }) => fetchWithAuth("/payments/verify", {
+    // Resolves to the transaction (200) or { status: "pending" } (202, retry later).
+    verify: (data: { payment_id: string; transaction_signature?: string; sender_address?: string }) => fetchWithAuth("/payments/verify", {
       method: "POST",
       body: JSON.stringify(data)
     }),
