@@ -342,7 +342,6 @@ export default function Pricing() {
                       <span className="text-[13px]">{feature}</span>
                     </li>
                   ))}
-                  {/* @ts-expect-error -- missing_features only exists on the Free plan */}
                   {plan.missing_features?.map((feature: string, i: number) => (
                     <li key={`missing-${i}`} className="flex items-start gap-2 text-muted-foreground/50">
                       <div className="h-4 w-4 flex items-center justify-center shrink-0 mt-0.5">

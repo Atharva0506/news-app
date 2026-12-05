@@ -8,7 +8,7 @@ import { DashboardHeader } from "@/components/dashboard/DashboardHeader";
 import { FeedSummary } from "@/components/dashboard/FeedSummary";
 import { FeedFilters } from "@/components/dashboard/FeedFilters";
 import { NewsFeed } from "@/components/dashboard/NewsFeed";
-import { AiChatPanel } from "@/components/dashboard/AiChatPanel";
+import { AiChatPanel, type Article } from "@/components/dashboard/AiChatPanel";
 import SavedChatsList from "@/components/SavedChatsList";
 import Settings from "@/pages/Settings";
 import BillingHistoryPage from "@/pages/BillingHistoryPage";
@@ -28,7 +28,7 @@ export default function Dashboard() {
 
   // AI Panel state
   const [aiPanelOpen, setAiPanelOpen] = useState(false);
-  const [selectedArticle, setSelectedArticle] = useState<Record<string, unknown> | null>(null);
+  const [selectedArticle, setSelectedArticle] = useState<Article | null>(null);
 
   // Feed refresh
   const [feedRefreshKey, setFeedRefreshKey] = useState(0);
