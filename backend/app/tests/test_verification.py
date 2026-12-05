@@ -10,7 +10,8 @@ async def test_verification_and_upgrade_flow(client: AsyncClient, db: AsyncSessi
     from app.core.email import EmailService
     # This test exercises the verification flow, so turn it on and stub out email.
     monkeypatch.setattr(settings, "ENABLE_EMAIL_VERIFICATION", True)
-    monkeypatch.setattr(EmailService, "send_verification_email", staticmethod(lambda *a, **k: None))
+    sent = []  # (email, token) of each verification e-mail
+    monkeypatch.setattr(EmailService, "send_verification_email", staticmethod(lambda *a, **k: sent.append(a)))
     import uuid
     from unittest.mock import patch, AsyncMock
 
@@ -52,10 +53,12 @@ async def test_verification_and_upgrade_flow(client: AsyncClient, db: AsyncSessi
     assert response.status_code == 403
     assert "verify your email" in response.json()["detail"]
 
-    # 4. Get Verification Token (Directly from DB for test)
+    # 4. The token comes from the e-mail; the database only has its hash
+    [(sent_to, verification_token)] = sent
+    assert sent_to == email
     result = await db.execute(select(User).where(User.email == email))
     user = result.scalars().first()
-    verification_token = user.verification_token
+    assert user.verification_token != verification_token and len(user.verification_token) == 64
 
     # 5. Verify Email
     verify_data = {"token": verification_token}

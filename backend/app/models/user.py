@@ -49,7 +49,9 @@ class User(Base):
 
     # Email Verification & Security
     is_verified: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    # Both tokens are stored as SHA-256 hashes; only the e-mailed link has the token itself.
     verification_token: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    verification_expires: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     reset_password_token: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     reset_password_expires: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 

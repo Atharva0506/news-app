@@ -18,7 +18,6 @@ from app.schemas.user import (
     User as UserSchema,
     UserCreate,
 )
-import secrets
 from datetime import timezone
 from fastapi import Request
 from app.core.rate_limit import limiter
@@ -29,6 +28,9 @@ router = APIRouter()
 # Endpoints that send an e-mail: each one costs Resend quota and can be aimed at
 # anyone's inbox, so they get a much lower per-IP limit than the API default.
 EMAIL_RATE_LIMIT = "3/minute"
+# The lifetimes the e-mails promise.
+VERIFICATION_LINK_LIFETIME = timedelta(hours=24)
+RESET_LINK_LIFETIME = timedelta(hours=1)
 
 @router.get("/feature-flags")
 async def get_feature_flags() -> Any:
@@ -51,14 +53,17 @@ async def verify_email(
     if not settings.ENABLE_EMAIL_VERIFICATION:
         raise HTTPException(status_code=400, detail="Email verification is disabled")
 
-    result = await db.execute(select(User).where(User.verification_token == token))
+    result = await db.execute(select(User).where(User.verification_token == security.hash_token(token)))
     user = result.scalars().first()
 
     if not user:
         raise HTTPException(status_code=400, detail="Invalid verification token")
+    if user.verification_expires and datetime.now(timezone.utc) > user.verification_expires:
+        raise HTTPException(status_code=400, detail="Verification link expired. Request a new one.")
 
     user.is_verified = True
     user.verification_token = None
+    user.verification_expires = None
     db.add(user)
     await db.commit()
     return {"message": "Email verified successfully"}
@@ -80,9 +85,8 @@ async def resend_verification(
     if current_user.is_verified:
         return {"message": "Email already verified"}
 
-    # Generate new token
-    verification_token = secrets.token_urlsafe(32)
-    current_user.verification_token = verification_token
+    verification_token, current_user.verification_token = security.new_email_token()
+    current_user.verification_expires = datetime.now(timezone.utc) + VERIFICATION_LINK_LIFETIME
     db.add(current_user)
     await db.commit()
 
@@ -107,9 +111,8 @@ async def forgot_password(
     user = result.scalars().first()
 
     if user:
-        token = secrets.token_urlsafe(32)
-        user.reset_password_token = token
-        user.reset_password_expires = datetime.now() + timedelta(hours=1)
+        token, user.reset_password_token = security.new_email_token()
+        user.reset_password_expires = datetime.now(timezone.utc) + RESET_LINK_LIFETIME
         db.add(user)
         await db.commit()
 
@@ -130,14 +133,14 @@ async def reset_password(
     if not settings.ENABLE_FORGOT_PASSWORD:
         raise HTTPException(status_code=400, detail="Forgot password feature is disabled")
 
-    result = await db.execute(select(User).where(User.reset_password_token == token))
+    result = await db.execute(select(User).where(User.reset_password_token == security.hash_token(token)))
     user = result.scalars().first()
 
     if not user:
         raise HTTPException(status_code=400, detail="Invalid or expired token")
 
-    if user.reset_password_expires and datetime.now(user.reset_password_expires.tzinfo) > user.reset_password_expires:
-         raise HTTPException(status_code=400, detail="Token expired")
+    if user.reset_password_expires and datetime.now(timezone.utc) > user.reset_password_expires:
+        raise HTTPException(status_code=400, detail="Token expired")
 
     user.hashed_password = security.get_password_hash(new_password)
     user.reset_password_token = None
@@ -245,7 +248,7 @@ async def register(
             detail="The user with this username already exists in the system",
         )
 
-    verification_token = secrets.token_urlsafe(32)
+    verification_token, verification_hash = security.new_email_token()
 
     # Initialize logic for 3-Day Free Trial
     now = datetime.now(timezone.utc)
@@ -256,7 +259,8 @@ async def register(
         email=user_in.email,
         hashed_password=security.get_password_hash(user_in.password),
         full_name=user_in.full_name,
-        verification_token=verification_token,
+        verification_token=verification_hash,
+        verification_expires=now + VERIFICATION_LINK_LIFETIME,
         is_verified=not settings.ENABLE_EMAIL_VERIFICATION, # Auto-verify if disabled
 
 
