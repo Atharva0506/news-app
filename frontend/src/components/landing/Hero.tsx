@@ -1,5 +1,5 @@
 import { motion } from "framer-motion";
-import { ArrowRight, Play, Sparkles, Zap, Shield } from "lucide-react";
+import { ArrowRight, Sparkles, Zap, Shield } from "lucide-react";
 import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { useState } from "react";
@@ -65,15 +65,6 @@ export function Hero() {
                 <ArrowRight className="ml-1.5 h-4 w-4" />
               </Button>
             </Link>
-            <Button
-              size="lg"
-              variant="outline"
-              className="h-11 px-6 text-sm font-medium"
-              onClick={() => setIsVideoOpen(true)}
-            >
-              <Play className="mr-1.5 h-3.5 w-3.5" />
-              View Demo
-            </Button>
             <a
               href="https://atharvanaik.me/posts/news-ai"
               target="_blank"
