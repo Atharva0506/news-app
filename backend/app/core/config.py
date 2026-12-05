@@ -47,7 +47,7 @@ class Settings(BaseSettings):
     GOOGLE_API_KEY: str
     GEMINI_MODEL: str = "gemini-2.5-flash-lite"
     GROQ_API_KEY: Optional[str] = None
-    GROQ_MODEL: str = "llama-3.1-8b-instant"
+    GROQ_MODEL: str = "openai/gpt-oss-20b"
     # One policy for every LLM call: each attempt gets at most LLM_TIMEOUT_SECONDS,
     # a call makes at most LLM_MAX_ATTEMPTS (Gemini, then Groq), and everything an
     # HTTP request does with LLMs shares LLM_REQUEST_BUDGET_SECONDS.

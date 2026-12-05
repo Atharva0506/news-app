@@ -57,7 +57,7 @@ graph TB
 
     subgraph External["External Services"]
         Gemini[Google Gemini 2.5 Flash]
-        Groq[Groq — Llama 3.1 8B Fallback]
+        Groq[Groq — gpt-oss-20b Fallback]
         RSS[RSS Feeds<br/>News Data]
         Solana[Solana<br/>devnet or mainnet]
         Resend[Resend<br/>Email]

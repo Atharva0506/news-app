@@ -105,6 +105,8 @@ def classify_error(exc: BaseException) -> str:
         return "timeout"
     if "outputparser" in text or "jsondecode" in text or "invalid json" in text:
         return "bad_output"
+    if "model_not_found" in text or "decommissioned" in text or ("404" in text and "model" in text):
+        return "model_unavailable"  # the provider retired or renamed the model
     if "safety" in text or "recitation" in text or "blocked" in text:
         return "safety_block"
     if any(s in text for s in ("500", "502", "503", "504", "unavailable", "internal", "overloaded", "connect")):
