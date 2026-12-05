@@ -11,7 +11,13 @@ from app.core import security
 from app.core.config import settings
 from app.core.email import EmailService
 from app.models.user import User
-from app.schemas.user import Token, UserCreate, User as UserSchema
+from app.schemas.user import (
+    PASSWORD_MAX_LENGTH,
+    PASSWORD_MIN_LENGTH,
+    Token,
+    User as UserSchema,
+    UserCreate,
+)
 import secrets
 from datetime import timezone
 from fastapi import Request
@@ -107,7 +113,7 @@ async def forgot_password(
 @router.post("/reset-password")
 async def reset_password(
     token: str = Body(...),
-    new_password: str = Body(...),
+    new_password: str = Body(..., min_length=PASSWORD_MIN_LENGTH, max_length=PASSWORD_MAX_LENGTH),
     db: AsyncSession = Depends(deps.get_db)
 ) -> Any:
     """
@@ -288,15 +294,19 @@ async def read_users_me(
 async def update_user_me(
     *,
     db: AsyncSession = Depends(deps.get_db),
-    password: str = Body(None),
+    password: Optional[str] = Body(None, min_length=PASSWORD_MIN_LENGTH, max_length=PASSWORD_MAX_LENGTH),
+    current_password: Optional[str] = Body(None, max_length=PASSWORD_MAX_LENGTH),
     full_name: str = Body(None),
     current_user: User = Depends(deps.get_current_active_user),
 ) -> Any:
     """
-    Update own user (full_name, password).
+    Update own user (full_name, password). A new password needs the current one,
+    so a stolen access token alone cannot take over the account.
     """
     user_in = {}
     if password is not None:
+        if not current_password or not security.verify_password(current_password, current_user.hashed_password):
+            raise HTTPException(status_code=400, detail="Current password is incorrect")
         user_in["password"] = password
     if full_name is not None:
         user_in["full_name"] = full_name

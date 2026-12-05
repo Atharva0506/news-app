@@ -1,9 +1,15 @@
-from typing import Optional
+from typing import Annotated, Optional
 from uuid import UUID
 from datetime import datetime
-from pydantic import BaseModel, EmailStr, ConfigDict
+from pydantic import BaseModel, EmailStr, ConfigDict, Field
 
 from app.schemas.news import UserPreference
+
+# The one password rule, used for sign-up, reset and change.
+PASSWORD_MIN_LENGTH = 8
+PASSWORD_MAX_LENGTH = 128
+Password = Annotated[str, Field(min_length=PASSWORD_MIN_LENGTH, max_length=PASSWORD_MAX_LENGTH)]
+
 
 class UserBase(BaseModel):
     email: EmailStr
@@ -12,7 +18,7 @@ class UserBase(BaseModel):
     is_superuser: bool = False
 
 class UserCreate(UserBase):
-    password: str
+    password: Password
 
 class UserUpdate(BaseModel):
     full_name: Optional[str] = None

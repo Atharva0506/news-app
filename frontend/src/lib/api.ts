@@ -168,7 +168,7 @@ export const api = {
       }),
     signup: (data: { email: string; password: string; full_name: string }) => fetchWithAuth("/auth/register", { method: "POST", body: JSON.stringify(data) }),
     me: () => fetchWithAuth("/auth/me"),
-    updateProfile: (data: { full_name?: string; password?: string }) => fetchWithAuth("/auth/me", { method: "PUT", body: JSON.stringify(data) }),
+    updateProfile: (data: { full_name?: string; password?: string; current_password?: string }) => fetchWithAuth("/auth/me", { method: "PUT", body: JSON.stringify(data) }),
     usage: () => fetchWithAuth("/auth/me/usage"),
     refresh: (token: string) => fetchWithAuth("/auth/refresh", { method: "POST", body: JSON.stringify({ refresh_token: token }) }),
     deleteAccount: () => fetchWithAuth("/auth/me", { method: "DELETE" }),
