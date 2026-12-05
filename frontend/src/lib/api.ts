@@ -21,13 +21,17 @@ export class ApiError extends Error {
 
 /**
  * Build an ApiError from a failed response, using the server's message when it
- * sent one: `detail` may be a string or `{ error_code, message }`.
+ * sent one. `detail` may be a string, `{ error_code, message }` or a list of
+ * validation errors (422); a rate limit (429) sends `{ error }` instead.
  */
 export async function apiErrorFrom(response: Response, fallback: string): Promise<ApiError> {
   const body = await response.json().catch(() => null);
   const detail = body?.detail;
-  const message =
-    typeof detail === "string" ? detail : typeof detail?.message === "string" ? detail.message : fallback;
+  let message = fallback;
+  if (typeof detail === "string") message = detail;
+  else if (typeof detail?.message === "string") message = detail.message;
+  else if (Array.isArray(detail) && typeof detail[0]?.msg === "string") message = detail[0].msg;
+  else if (response.status === 429) message = "Too many attempts. Please wait a minute and try again.";
   return new ApiError(response.status, message);
 }
 
@@ -163,7 +167,7 @@ export const api = {
         body: new URLSearchParams(data), // OAuthFormRequest expects form data
         headers: { "Content-Type": "application/x-www-form-urlencoded" }
       }).then(async res => {
-        if (!res.ok) throw new ApiError(res.status, (await res.json()).detail);
+        if (!res.ok) throw await apiErrorFrom(res, "Login failed");
         return res.json();
       }),
     signup: (data: { email: string; password: string; full_name: string }) => fetchWithAuth("/auth/register", { method: "POST", body: JSON.stringify(data) }),
@@ -177,7 +181,7 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ token })
     }).then(async res => {
-      if (!res.ok) throw new ApiError(res.status, (await res.json()).detail);
+      if (!res.ok) throw await apiErrorFrom(res, "Verification failed. The link may be invalid or expired.");
       return res.json();
     }),
     forgotPassword: (email: string) => fetch(`${API_URL}/auth/forgot-password`, {
@@ -185,7 +189,7 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ email })
     }).then(async res => {
-      if (!res.ok) throw new ApiError(res.status, (await res.json()).detail);
+      if (!res.ok) throw await apiErrorFrom(res, "Failed to send reset link");
       return res.json();
     }),
     resetPassword: (token: string, new_password: string) => fetch(`${API_URL}/auth/reset-password`, {
@@ -193,7 +197,7 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ token, new_password })
     }).then(async res => {
-      if (!res.ok) throw new ApiError(res.status, (await res.json()).detail);
+      if (!res.ok) throw await apiErrorFrom(res, "Failed to reset password");
       return res.json();
     }),
     resendVerification: () => fetchWithAuth("/auth/resend-verification", { method: "POST" }),

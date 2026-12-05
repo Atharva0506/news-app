@@ -64,6 +64,28 @@ describe("apiErrorFrom", () => {
   });
 });
 
+describe("apiErrorFrom edge cases", () => {
+  it("shows the first validation message of a 422", async () => {
+    const body = { detail: [{ loc: ["body", "password"], msg: "String should have at least 8 characters" }] };
+    const err = await apiErrorFrom(new Response(JSON.stringify(body), { status: 422 }), "f");
+    expect(err.message).toBe("String should have at least 8 characters");
+  });
+
+  it("gives a readable message for a rate limit without detail", async () => {
+    const res = new Response(JSON.stringify({ error: "Rate limit exceeded: 3 per 1 minute" }), { status: 429 });
+    expect((await apiErrorFrom(res, "f")).message).toBe("Too many attempts. Please wait a minute and try again.");
+  });
+
+  it("is used by the auth calls that bypass fetchWithAuth", async () => {
+    const { api } = await import("@/lib/api");
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ error: "Rate limit exceeded" }), { status: 429 }),
+    ));
+    await expect(api.auth.forgotPassword("a@b.c")).rejects.toMatchObject({ status: 429, message: expect.stringContaining("Too many") });
+    vi.unstubAllGlobals();
+  });
+});
+
 describe("token refresh", () => {
   beforeEach(() => {
     localStorage.clear();
