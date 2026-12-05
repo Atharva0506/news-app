@@ -89,7 +89,6 @@ class Settings(BaseSettings):
     RESEND_API_KEY: str = "re_123456789"  # Placeholder, will come from .env
     MAIL_FROM_NAME: str = "News App Support"
     MAIL_FROM_EMAIL: str = "onboarding@contact.atharvanaik.me"  # Use verified domain to send to anyone
-    TEST_EMAIL_RECIPIENT: str = "atharvancoder@gmail.com" # For dev mode redirection
 
     @property
     def SQLALCHEMY_DATABASE_URI(self) -> str:

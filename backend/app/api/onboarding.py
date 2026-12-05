@@ -77,28 +77,9 @@ async def submit_onboarding(
     await db.commit()
     await db.refresh(current_user)
 
-    # 5. Trigger Feed Generation
+    # 5. Build the first feed now, so the dashboard has news when the user lands on it.
     from app.services.feed import generate_daily_for_user
 
-    # We can run this in background, but since it's the FIRST feed, maybe better to await it?
-    # Or background it and let frontend poll/wait?
-    # User requirement: "Redirect to Onboarding... Do not load dashboard... After successful save: Load today's news feed".
-    # So we should probably wait here or return quickly and let dashboard load it.
-    # If we wait, it might take 5-10 seconds.
-    # Let's run it in background to keep onboarding snappy, Dashboard will show "Generating..." state managed by frontend.
-
-    async def generate_task(uid: Any, db_session: AsyncSession):
-         # We need a new session or reuse? BackgroundTasks runs after response.
-         # Session might be closed. Better to create new session in task or pass ID.
-         # Actually, FastApi BackgroundTasks with async session from dependency is tricky if session closes.
-         # For simplicity, let's just await it here as it's critical part of "Onboarding -> Dashboard" transition.
-         # Users expect to see news immediately.
-         try:
-             await generate_daily_for_user(uid, db_session, force_refresh=True)
-         except Exception as e:
-             logger.warning("Initial feed generation failed during onboarding", exc_info=e)
-
-    # Awaiting it directly to ensure data is ready when they land on Dashboard
     try:
         await generate_daily_for_user(current_user.id, db, force_refresh=True, is_initial_setup=True)
     except Exception as e:

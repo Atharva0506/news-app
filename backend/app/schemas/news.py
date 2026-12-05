@@ -12,9 +12,6 @@ class NewsBase(BaseModel):
     image: Optional[str] = None
     category_id: Optional[int] = None
 
-class NewsCreate(NewsBase):
-    content: Optional[str] = None
-
 class News(NewsBase):
     id: UUID | str
     sentiment: Optional[str] = None
@@ -26,12 +23,6 @@ class News(NewsBase):
     created_at: Optional[datetime] = None
     category: List[str] = Field(default=[], validation_alias="tags") # Map to tags from DB model
     source_name: Optional[str] = None  # e.g. "BBC News", "NPR", "TechCrunch"
-
-    model_config = ConfigDict(from_attributes=True)
-
-class NewsCategory(BaseModel):
-    id: int
-    name: str
 
     model_config = ConfigDict(from_attributes=True)
 

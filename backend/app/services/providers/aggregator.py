@@ -113,9 +113,5 @@ class NewsAggregator:
         unique.sort(key=lambda a: a.published_at, reverse=True)
         return unique[:limit]
 
-    def invalidate_cache(self, category: Optional[str] = None, language: str = "en"):
-        key = _cache_key(category, language)
-        _cache.pop(key, None)
-
 
 news_aggregator = NewsAggregator()

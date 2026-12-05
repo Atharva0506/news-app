@@ -59,8 +59,6 @@ async def generate_daily_for_user(user_id: uuid.UUID, db: AsyncSession, force_re
 
     lang = prefs.language if prefs else "en"
     country = prefs.country if prefs else "us"
-    type_map = {"news": 1, "articles": 2, "discussion": 3}
-    type_int = type_map.get(prefs.content_type, 1) if prefs else 1
 
     preferred_categories = prefs.favorite_categories if (prefs and prefs.favorite_categories) else []
     # Limit categories for all users
