@@ -88,12 +88,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const register = async (email: string, password: string, fullName: string) => {
         setIsLoggingIn(true);
         try {
-            console.log("Registering user...", email);
-            await api.auth.signup({ email, password, full_name: fullName });
-            console.log("Registration successful, logging in...");
+            const created = await api.auth.signup({ email, password, full_name: fullName });
+            // The server sends the verification e-mail during sign-up; say where it went.
+            if (created && created.is_verified === false) {
+                toast.success(`Account created. We sent a verification link to ${created.email}.`);
+            }
             // Auto login after signup
             await login(email, password);
-            console.log("Login successful after registration");
         } catch (error: unknown) {
             console.error("Registration flow failed:", error);
             const message = error instanceof Error ? error.message : "Registration failed";

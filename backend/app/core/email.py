@@ -18,7 +18,7 @@ class EmailService:
         Sends an email using Resend API.
         """
         try:
-            # Dev Mode Redirect (Now disabled to allow sending to any real email)
+            # Outside production, mark the e-mail as a test so it is not mistaken for a real one.
             if settings.APP_ENV != "production":
                 html_content = f"""
                 <div style="background: #fff3cd; color: #856404; padding: 10px; margin-bottom: 20px; border: 1px solid #ffeeba;">
@@ -27,7 +27,6 @@ class EmailService:
                 </div>
                 {html_content}
                 """
-                # to_email = settings.TEST_EMAIL_RECIPIENT
 
             r = resend.Emails.send({
                 "from": f"{settings.MAIL_FROM_NAME} <{settings.MAIL_FROM_EMAIL}>",

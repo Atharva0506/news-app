@@ -23,16 +23,25 @@ async def check_plan_expiration(user: User, db: AsyncSession) -> User:
     return user
 
 
-# Kept for existing callers.
-check_trial_expiration = check_plan_expiration
-
-DAILY_TOKEN_LIMITS = {"free": 1_000, "trial": 10_000, "pro": 10_000}
+# "admin" applies to superusers whatever their plan: much higher caps, still capped,
+# so a runaway loop on an admin account cannot run up an unbounded bill.
+DAILY_TOKEN_LIMITS = {"free": 1_000, "trial": 10_000, "pro": 10_000, "admin": 200_000}
+DEEP_ANALYSIS_LIMITS = {"free": 0, "trial": 1, "pro": 3, "admin": 50}
 # Deep analysis has its own per-day count limit, so its tokens are not metered here.
 TOKEN_METERED_ACTIONS = ("ask_ai", "feed_summary", "support_chat")
 
 
+def limits_plan(user: User) -> str:
+    """The plan whose limits apply to this user: "admin" for superusers, else their plan."""
+    return "admin" if user.is_superuser else user.plan_type
+
+
 def daily_token_limit(plan_type: str) -> int:
     return DAILY_TOKEN_LIMITS.get(plan_type, DAILY_TOKEN_LIMITS["free"])
+
+
+def deep_analysis_limit(plan_type: str) -> int:
+    return DEEP_ANALYSIS_LIMITS.get(plan_type, 0)
 
 
 def start_of_utc_day(now: datetime | None = None) -> datetime:
@@ -59,7 +68,7 @@ async def assert_token_budget(user: User, db: AsyncSession) -> None:
 
     The check happens before the call, so one call may finish slightly over the limit.
     """
-    limit = daily_token_limit(user.plan_type)
+    limit = daily_token_limit(limits_plan(user))
     if await tokens_used_today(user, db) >= limit:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -70,28 +79,21 @@ async def assert_token_budget(user: User, db: AsyncSession) -> None:
         )
 
 
-def _get_deep_analysis_limit(plan_type: str) -> int:
-    """Returns the daily deep analysis limit for a plan."""
-    if plan_type == "pro":
-        return 3
-    if plan_type == "trial":
-        return 1
-    return 0
-
 def _deep_analysis_limit_error(plan_type: str) -> HTTPException:
     if plan_type == "trial":
         return HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail={"error_code": "TRIAL_LIMIT_REACHED", "message": "Trial limit: 1 deep analysis/day. Upgrade to Pro for 3/day."}
         )
+    limit = deep_analysis_limit(plan_type)
     return HTTPException(
         status_code=status.HTTP_403_FORBIDDEN,
-        detail={"error_code": "PRO_LIMIT_REACHED", "message": "Daily limit reached (3/day). Try again tomorrow."}
+        detail={"error_code": "PRO_LIMIT_REACHED", "message": f"Daily limit reached ({limit}/day). Try again tomorrow."}
     )
 
 
 async def reserve_deep_analysis(user: User, db: AsyncSession) -> None:
-    """Take one of today's deep analyses (Pro 3, trial 1, free 0).
+    """Take one of today's deep analyses (see DEEP_ANALYSIS_LIMITS).
 
     The check and the increment are one conditional UPDATE, so parallel
     requests cannot all pass the check. Give it back with
@@ -100,12 +102,13 @@ async def reserve_deep_analysis(user: User, db: AsyncSession) -> None:
     from sqlalchemy import or_, update
 
     user = await check_plan_expiration(user, db)
-    if user.plan_type == "free":
+    plan = limits_plan(user)
+    if plan == "free":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail={"error_code": "PLAN_LIMIT_REACHED", "message": "Upgrade to Pro to unlock Deep Analysis."}
         )
-    limit = _get_deep_analysis_limit(user.plan_type)
+    limit = deep_analysis_limit(plan)
     now = datetime.now(timezone.utc)
 
     # First analysis of a new UTC day: start counting again.
@@ -125,7 +128,7 @@ async def reserve_deep_analysis(user: User, db: AsyncSession) -> None:
     await db.commit()
     await db.refresh(user)
     if reserved is None:
-        raise _deep_analysis_limit_error(user.plan_type)
+        raise _deep_analysis_limit_error(plan)
 
 
 async def release_deep_analysis(user: User, db: AsyncSession) -> None:

@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Navbar } from "@/components/landing/Navbar";
 import { Footer } from "@/components/landing/Footer";
 import { useAuth } from "@/context/AuthContext";
-import { api } from "@/lib/api";
+import { api, errorMessage } from "@/lib/api";
 import { CLIENT_NETWORK, isMainnet, networkLabel, parseNetwork } from "@/lib/solana";
 import { toast } from "sonner";
 import { useNavigate } from "react-router-dom";
@@ -200,7 +200,9 @@ export default function Pricing() {
         toast.error("Email verification required", {
           action: {
             label: "Resend Email",
-            onClick: () => api.auth.resendVerification().then(() => toast.success("Verification email sent!"))
+            onClick: () => api.auth.resendVerification()
+              .then(() => toast.success("Verification email sent!"))
+              .catch((e: unknown) => toast.error(errorMessage(e, "Failed to send email")))
           }
         });
       } else {
@@ -340,7 +342,6 @@ export default function Pricing() {
                       <span className="text-[13px]">{feature}</span>
                     </li>
                   ))}
-                  {/* @ts-expect-error -- missing_features only exists on the Free plan */}
                   {plan.missing_features?.map((feature: string, i: number) => (
                     <li key={`missing-${i}`} className="flex items-start gap-2 text-muted-foreground/50">
                       <div className="h-4 w-4 flex items-center justify-center shrink-0 mt-0.5">

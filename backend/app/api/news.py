@@ -5,6 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
 from app.api import deps
+from app.core.plan_checker import limits_plan
 from app.schemas.news import News as NewsSchema
 
 router = APIRouter()
@@ -27,7 +28,7 @@ async def get_news_feed(
     from app.services.feed import generate_daily_for_user
 
     # Free plan: one feed refresh per UTC day (the same rule the dashboard shows).
-    if refresh and current_user.plan_type == "free":
+    if refresh and limits_plan(current_user) == "free":
         last = current_user.last_news_refresh_date
         if last and last.astimezone(timezone.utc).date() >= datetime.now(timezone.utc).date():
             raise HTTPException(

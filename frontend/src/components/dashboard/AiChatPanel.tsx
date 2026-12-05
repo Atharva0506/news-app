@@ -11,7 +11,7 @@ import { toast } from "sonner";
 import { SafeMarkdown } from "@/components/SafeMarkdown";
 import { ShareModal } from "@/components/dashboard/ShareModal";
 
-interface Article {
+export interface Article {
   id: string;
   title: string;
   description?: string;

@@ -188,7 +188,7 @@ export default function Settings() {
                                                     onClick={() => {
                                                         api.auth.resendVerification()
                                                             .then(() => toast.success("Verification email sent!"))
-                                                            .catch(() => toast.error("Failed to send email"));
+                                                            .catch((e: unknown) => toast.error(errorMessage(e, "Failed to send email")));
                                                     }}
                                                 >
                                                     Resend

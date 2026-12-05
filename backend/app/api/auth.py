@@ -354,16 +354,18 @@ async def read_user_usage(
     from app.models.payment import AIUsageLog
     from datetime import datetime, timedelta, timezone
     from app.core.plan_checker import (
-        _get_deep_analysis_limit,
-        check_trial_expiration,
+        check_plan_expiration,
         daily_token_limit,
+        deep_analysis_limit,
+        limits_plan,
         tokens_used_today,
     )
 
     # Ensure trial status is up to date
-    current_user = await check_trial_expiration(current_user, db)
+    current_user = await check_plan_expiration(current_user, db)
 
     plan = current_user.plan_type  # "free", "trial", or "pro"
+    limits = limits_plan(current_user)  # "admin" for superusers
 
     # Total tokens
     result = await db.execute(
@@ -382,13 +384,10 @@ async def read_user_usage(
 
     today = datetime.now(timezone.utc).date()
 
-    limit_daily = daily_token_limit(plan)
+    limit_daily = daily_token_limit(limits)
 
-    # News/summary refresh availability
-    if plan == "pro":
-        news_available = True
-        summary_available = True
-    elif plan == "trial":
+    # News/summary refresh availability: only the free plan has a daily limit.
+    if limits != "free":
         news_available = True
         summary_available = True
     else:
@@ -412,7 +411,7 @@ async def read_user_usage(
 
         "plan_type": plan,
         "deep_analysis_count": deep_count,
-        "deep_analysis_limit": _get_deep_analysis_limit(plan),
+        "deep_analysis_limit": deep_analysis_limit(limits),
         "trial_end_date": current_user.trial_end_date,
         "subscription_expiry": current_user.premium_expiry if plan == "pro" else None,
     }

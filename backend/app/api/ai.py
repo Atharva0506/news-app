@@ -26,7 +26,6 @@ from app.services.ai_agents.prompts import (
 )
 from app.services.ai_agents.run_log import agent_run, metered_tokens
 from langchain_core.prompts import ChatPromptTemplate
-from langchain_core.output_parsers import StrOutputParser
 from app.core.plan_checker import (
     assert_token_budget,
     release_deep_analysis,
@@ -313,13 +312,13 @@ async def summarize_feed(
     current_user: User = Depends(deps.get_current_active_user)
 ) -> Any:
     from datetime import datetime, timezone
-    from app.core.plan_checker import check_trial_expiration
+    from app.core.plan_checker import check_plan_expiration, limits_plan
 
     # Ensure trial status is up to date
-    current_user = await check_trial_expiration(current_user, db)
+    current_user = await check_plan_expiration(current_user, db)
 
     # For free users: enforce 1 summary per day
-    if current_user.plan_type == "free":
+    if limits_plan(current_user) == "free":
         today = datetime.now(timezone.utc).date()
         if current_user.last_summary_refresh_date and current_user.last_summary_refresh_date.date() == today:
             raise HTTPException(

@@ -8,11 +8,11 @@ import { DashboardHeader } from "@/components/dashboard/DashboardHeader";
 import { FeedSummary } from "@/components/dashboard/FeedSummary";
 import { FeedFilters } from "@/components/dashboard/FeedFilters";
 import { NewsFeed } from "@/components/dashboard/NewsFeed";
-import { AiChatPanel } from "@/components/dashboard/AiChatPanel";
+import { AiChatPanel, type Article } from "@/components/dashboard/AiChatPanel";
 import SavedChatsList from "@/components/SavedChatsList";
 import Settings from "@/pages/Settings";
 import BillingHistoryPage from "@/pages/BillingHistoryPage";
-import { api } from "@/lib/api";
+import { api, errorMessage } from "@/lib/api";
 import { toast } from "sonner";
 
 export default function Dashboard() {
@@ -28,7 +28,7 @@ export default function Dashboard() {
 
   // AI Panel state
   const [aiPanelOpen, setAiPanelOpen] = useState(false);
-  const [selectedArticle, setSelectedArticle] = useState<Record<string, unknown> | null>(null);
+  const [selectedArticle, setSelectedArticle] = useState<Article | null>(null);
 
   // Feed refresh
   const [feedRefreshKey, setFeedRefreshKey] = useState(0);
@@ -66,6 +66,7 @@ export default function Dashboard() {
                   api.auth
                     .resendVerification()
                     .then(() => toast.success("Verification email sent!"))
+                    .catch((e: unknown) => toast.error(errorMessage(e, "Could not send the e-mail. Try again later.")))
                 }
                 className="h-7 text-xs"
               >
