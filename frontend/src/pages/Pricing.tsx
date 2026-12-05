@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Navbar } from "@/components/landing/Navbar";
 import { Footer } from "@/components/landing/Footer";
 import { useAuth } from "@/context/AuthContext";
-import { api } from "@/lib/api";
+import { api, errorMessage } from "@/lib/api";
 import { CLIENT_NETWORK, isMainnet, networkLabel, parseNetwork } from "@/lib/solana";
 import { toast } from "sonner";
 import { useNavigate } from "react-router-dom";
@@ -200,7 +200,9 @@ export default function Pricing() {
         toast.error("Email verification required", {
           action: {
             label: "Resend Email",
-            onClick: () => api.auth.resendVerification().then(() => toast.success("Verification email sent!"))
+            onClick: () => api.auth.resendVerification()
+              .then(() => toast.success("Verification email sent!"))
+              .catch((e: unknown) => toast.error(errorMessage(e, "Failed to send email")))
           }
         });
       } else {

@@ -12,7 +12,7 @@ import { AiChatPanel } from "@/components/dashboard/AiChatPanel";
 import SavedChatsList from "@/components/SavedChatsList";
 import Settings from "@/pages/Settings";
 import BillingHistoryPage from "@/pages/BillingHistoryPage";
-import { api } from "@/lib/api";
+import { api, errorMessage } from "@/lib/api";
 import { toast } from "sonner";
 
 export default function Dashboard() {
@@ -66,6 +66,7 @@ export default function Dashboard() {
                   api.auth
                     .resendVerification()
                     .then(() => toast.success("Verification email sent!"))
+                    .catch((e: unknown) => toast.error(errorMessage(e, "Could not send the e-mail. Try again later.")))
                 }
                 className="h-7 text-xs"
               >
