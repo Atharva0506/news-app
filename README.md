@@ -231,6 +231,14 @@ graph LR
         Node --> Deps_F --> Lint_F --> TSC --> Test_F --> Build
     end
 
+    subgraph MCP_CI["MCP Server CI"]
+        direction TB
+        Py_M[Setup Python 3.11]
+        Lint_M[Ruff Lint]
+        Test_M[Pytest]
+        Py_M --> Lint_M --> Test_M
+    end
+
     subgraph Docker_CI["Docker Smoke Test"]
         direction TB
         Build_BE[Build Backend Image]
@@ -247,6 +255,8 @@ graph LR
     Push --> Frontend_CI
     PR --> Backend_CI
     PR --> Frontend_CI
+    Push --> MCP_CI
+    PR --> MCP_CI
     Backend_CI -->|main only| Docker_CI
     Frontend_CI -->|main only| Docker_CI
     Push -->|main| Render_Deploy
@@ -422,6 +432,25 @@ Every LLM call writes one row to `agent_runs`: run id, endpoint, node, article i
 - `GET /api/v1/admin/agent-runs/failures?days=7`: calls that failed or only succeeded through the fallback.
 - `GET /api/v1/admin/agent-runs/daily?days=30`: calls, failures, fallbacks, tokens and average latency per UTC day and provider. `cost_usd` is filled only when you set `GEMINI_USD_PER_MTOK_INPUT/OUTPUT` and `GROQ_USD_PER_MTOK_INPUT/OUTPUT`; otherwise it is `null`.
 
+### Checking the models
+
+Providers retire models: a retired model shows up in the run log as `model_unavailable`. To check every configured provider and model directly, run this from `backend/`, locally or in a Render shell:
+
+```bash
+python -m app.services.ai_agents.model_check
+```
+
+It sends one short prompt to each provider without fallback and prints provider, model, status and latency. It never prints keys or provider messages, and exits non-zero if any provider fails.
+
+## MCP server (read-only)
+
+[`mcp-server/`](mcp-server/README.md) exposes NewsAI to Claude Code, Claude Desktop and other MCP clients over stdio. It has five tools: `get_today_feed`, `get_public_headlines`, `list_categories`, `get_usage` and `summarize_article`.
+
+- It calls the NewsAI HTTP API with the user's token from `NEWSAI_ACCESS_TOKEN`. That means the server's auth, plan limits, analysis cache and run log apply, and it holds no database credentials or LLM keys.
+- Its HTTP client can only GET four endpoints and `POST /ai/process`. No tool creates, changes or deletes data.
+- `summarize_article` uses one of the account's daily deep analyses, like the web app.
+- The token is never sent to public endpoints, nor over plain HTTP to a remote host.
+
 ## Usage limits (enforced by the API)
 
 | Limit | Free | Trial (3 days) | Pro |
@@ -481,6 +510,8 @@ Problems found in production or in review, and the commits that fixed them.
 | Token limits existed only in the UI, and parallel requests could exceed the deep-analysis limit. | Server-side token limits and an atomic reservation. | [`41baabc`](https://github.com/Atharva0506/news-app/commit/41baabc), [`687e7ce`](https://github.com/Atharva0506/news-app/commit/687e7ce) |
 | A 304 from an RSS source removed it from the feed, and the empty feed was cached. | Keep the last articles on 304; never cache an empty feed. | [`7949ca5`](https://github.com/Atharva0506/news-app/commit/7949ca5) |
 | `/health` answered 200 with the database down, and the scheduled check passed on "degraded". | 503 without a database; the workflow fails and opens an issue. | [`d1a75bb`](https://github.com/Atharva0506/news-app/commit/d1a75bb), [`869d9c1`](https://github.com/Atharva0506/news-app/commit/869d9c1) |
+| Groq retired `llama-3.1-8b-instant`, so every fallback call failed with 404 `model_not_found`. A Gemini outage would have left no working provider. | Default Groq model is `openai/gpt-oss-20b`; a retired model is logged as `model_unavailable`; a live model check command. | [`9b879ab`](https://github.com/Atharva0506/news-app/commit/9b879ab), [`9803f88`](https://github.com/Atharva0506/news-app/commit/9803f88) |
+| Rebuilding the expired daily feed used up the free plan's one manual refresh. | Only a refresh the user asks for counts. | [`f466ed4`](https://github.com/Atharva0506/news-app/commit/f466ed4) |
 
 ## 🚀 Key Features
 
@@ -506,6 +537,7 @@ Problems found in production or in review, and the commits that fixed them.
 - **Account Management** — Edit profile, change password, soft delete (the account stops working 7 days after deletion is requested).
 
 ### Developer
+- **MCP Server** — Read-only NewsAI tools for Claude Code and Claude Desktop (see [MCP server](#mcp-server-read-only)).
 - **AI Support Bot** — Floating chat widget with streaming responses for instant assistance.
 - **Usage Tracking** — Token and deep-analysis meters with plan limits that the server enforces before each AI call.
 - **Billing History** — Full payment transaction log with Solana explorer links.
