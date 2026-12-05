@@ -6,8 +6,8 @@ async def test_news_filters(client: AsyncClient):
     # Register & Login
     import uuid
     email = f"filter_{uuid.uuid4()}@example.com"
-    await client.post("/api/v1/auth/register", json={"email": email, "password": "pass", "full_name": "FilterUser"})
-    res = await client.post("/api/v1/auth/login", data={"username": email, "password": "pass"})
+    await client.post("/api/v1/auth/register", json={"email": email, "password": "password123", "full_name": "FilterUser"})
+    res = await client.post("/api/v1/auth/login", data={"username": email, "password": "password123"})
     token = res.json()["access_token"]
     headers = {"Authorization": f"Bearer {token}"}
 
@@ -21,8 +21,8 @@ async def test_news_filters(client: AsyncClient):
 async def test_user_preferences(client: AsyncClient):
     import uuid
     email = f"prefs_{uuid.uuid4()}@example.com"
-    await client.post("/api/v1/auth/register", json={"email": email, "password": "pass", "full_name": "PrefsUser"})
-    res = await client.post("/api/v1/auth/login", data={"username": email, "password": "pass"})
+    await client.post("/api/v1/auth/register", json={"email": email, "password": "password123", "full_name": "PrefsUser"})
+    res = await client.post("/api/v1/auth/login", data={"username": email, "password": "password123"})
     token = res.json()["access_token"]
     headers = {"Authorization": f"Bearer {token}"}
 
@@ -50,8 +50,8 @@ async def test_ai_features(client: AsyncClient, db):
     import uuid
     email = f"ai_{uuid.uuid4()}@example.com"
     # Create User
-    await client.post("/api/v1/auth/register", json={"email": email, "password": "pass", "full_name": "AIUser"})
-    res = await client.post("/api/v1/auth/login", data={"username": email, "password": "pass"})
+    await client.post("/api/v1/auth/register", json={"email": email, "password": "password123", "full_name": "AIUser"})
+    res = await client.post("/api/v1/auth/login", data={"username": email, "password": "password123"})
     token = res.json()["access_token"]
     headers = {"Authorization": f"Bearer {token}"}
 
