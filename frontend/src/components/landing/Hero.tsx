@@ -1,14 +1,15 @@
 import { motion } from "framer-motion";
-import { ArrowRight, Play, Sparkles, Zap, Shield } from "lucide-react";
+import { ArrowRight, Sparkles, Zap, Shield } from "lucide-react";
 import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { useState } from "react";
 import { VideoModal } from "./VideoModal";
+import { DemoVideoCard } from "./DemoVideoCard";
 
 export function Hero() {
   const [isVideoOpen, setIsVideoOpen] = useState(false);
   return (
-    <section className="relative min-h-[90vh] flex items-center justify-center overflow-hidden bg-gradient-hero pt-14">
+    <section className="relative min-h-[90vh] flex items-center justify-center overflow-hidden bg-gradient-hero pt-14 pb-16">
       {/* Background decoration — subtle */}
       <div className="absolute inset-0 overflow-hidden pointer-events-none">
         <div className="absolute top-1/3 left-1/4 w-[500px] h-[500px] bg-accent/5 rounded-full blur-[100px]" />
@@ -64,15 +65,6 @@ export function Hero() {
                 <ArrowRight className="ml-1.5 h-4 w-4" />
               </Button>
             </Link>
-            <Button
-              size="lg"
-              variant="outline"
-              className="h-11 px-6 text-sm font-medium"
-              onClick={() => setIsVideoOpen(true)}
-            >
-              <Play className="mr-1.5 h-3.5 w-3.5" />
-              View Demo
-            </Button>
             <a
               href="https://atharvanaik.me/posts/news-ai"
               target="_blank"
@@ -83,11 +75,7 @@ export function Hero() {
             </a>
           </motion.div>
 
-          <VideoModal
-            isOpen={isVideoOpen}
-            onClose={() => setIsVideoOpen(false)}
-            videoSrc="/News AI Demo.webm"
-          />
+          <VideoModal isOpen={isVideoOpen} onClose={() => setIsVideoOpen(false)} />
 
           {/* Stats */}
           <motion.div
@@ -131,6 +119,8 @@ export function Hero() {
             </div>
           ))}
         </motion.div>
+
+        <DemoVideoCard onPlay={() => setIsVideoOpen(true)} />
       </div>
     </section>
   );

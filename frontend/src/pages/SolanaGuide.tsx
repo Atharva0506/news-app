@@ -6,6 +6,7 @@ import { useNavigate } from "react-router-dom";
 import { Navbar } from "@/components/landing/Navbar";
 import { Footer } from "@/components/landing/Footer";
 import { SEOHead } from "@/components/SEOHead";
+import { DEMO_VIDEO } from "@/components/landing/demoVideo";
 
 export default function SolanaGuide() {
     const navigate = useNavigate();
@@ -39,16 +40,15 @@ export default function SolanaGuide() {
                     <CardContent className="p-0 aspect-video bg-black relative flex items-center justify-center">
                         <video
                             controls
+                            playsInline
+                            preload="none"
+                            poster={DEMO_VIDEO.poster}
                             className="w-full h-full object-cover"
-
                         >
-                            <source src="/News AI Demo.webm" type="video/mp4" />
+                            <source src={DEMO_VIDEO.mp4} type="video/mp4" />
+                            <track kind="captions" src={DEMO_VIDEO.captions} srcLang="en" label="English" />
                             Your browser does not support the video tag.
                         </video>
-                        {/* Placeholder overlay if video is missing (optional, checking via JS is better but this is simple HTML) */}
-                        <div className="absolute inset-0 flex items-center justify-center pointer-events-none opacity-0">
-                            <p className="text-white bg-black/50 px-4 py-2 rounded">Video Source: /videos/solana-demo.mp4</p>
-                        </div>
                     </CardContent>
                 </Card>
 

@@ -1,17 +1,25 @@
+import { useEffect } from "react";
 import { X } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
+import { DEMO_VIDEO } from "./demoVideo";
 
 interface VideoModalProps {
     isOpen: boolean;
     onClose: () => void;
-    videoSrc: string;
 }
 
-export function VideoModal({ isOpen, onClose, videoSrc }: VideoModalProps) {
+export function VideoModal({ isOpen, onClose }: VideoModalProps) {
+    useEffect(() => {
+        if (!isOpen) return;
+        const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+        window.addEventListener("keydown", onKey);
+        return () => window.removeEventListener("keydown", onKey);
+    }, [isOpen, onClose]);
+
     return (
         <AnimatePresence>
             {isOpen && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center isolate">
+                <div className="fixed inset-0 z-50 flex items-center justify-center isolate" role="dialog" aria-modal="true" aria-label="NewsAI product demo">
                     {/* Backdrop */}
                     <motion.div
                         initial={{ opacity: 0 }}
@@ -30,17 +38,23 @@ export function VideoModal({ isOpen, onClose, videoSrc }: VideoModalProps) {
                     >
                         <button
                             onClick={onClose}
+                            aria-label="Close video"
                             className="absolute top-4 right-4 z-10 p-2 rounded-full bg-black/50 hover:bg-black/70 text-white transition-colors"
                         >
                             <X className="w-6 h-6" />
                         </button>
 
+                        {/* The poster shows at once; the film streams from the first frames (faststart), not after a full download. */}
                         <video
                             className="w-full h-full"
                             controls
                             autoPlay
-                            src={videoSrc}
+                            playsInline
+                            preload="metadata"
+                            poster={DEMO_VIDEO.poster}
                         >
+                            <source src={DEMO_VIDEO.mp4} type="video/mp4" />
+                            <track kind="captions" src={DEMO_VIDEO.captions} srcLang="en" label="English" />
                             Your browser does not support the video tag.
                         </video>
                     </motion.div>
