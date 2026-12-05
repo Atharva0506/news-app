@@ -26,6 +26,10 @@ from app.core.rate_limit import limiter
 
 router = APIRouter()
 
+# Endpoints that send an e-mail: each one costs Resend quota and can be aimed at
+# anyone's inbox, so they get a much lower per-IP limit than the API default.
+EMAIL_RATE_LIMIT = "3/minute"
+
 @router.get("/feature-flags")
 async def get_feature_flags() -> Any:
     """
@@ -60,7 +64,9 @@ async def verify_email(
     return {"message": "Email verified successfully"}
 
 @router.post("/resend-verification")
+@limiter.limit(EMAIL_RATE_LIMIT)
 async def resend_verification(
+    request: Request,
     current_user: User = Depends(deps.get_current_active_user),
     background_tasks: BackgroundTasks = BackgroundTasks(),
     db: AsyncSession = Depends(deps.get_db)
@@ -84,7 +90,9 @@ async def resend_verification(
     return {"message": "Verification email sent"}
 
 @router.post("/forgot-password")
+@limiter.limit(EMAIL_RATE_LIMIT)
 async def forgot_password(
+    request: Request,
     email: str = Body(..., embed=True),
     background_tasks: BackgroundTasks = BackgroundTasks(),
     db: AsyncSession = Depends(deps.get_db)
