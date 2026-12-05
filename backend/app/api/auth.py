@@ -203,20 +203,18 @@ async def refresh_token(
     refresh_token = body.refresh_token if body else refresh_token
     if not refresh_token:
         raise HTTPException(status_code=422, detail="refresh_token is required")
+    # Expired, forged, malformed or an access token: always 401, like an invalid
+    # access token, so the client knows to sign in again.
+    invalid = HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh token")
     try:
         payload = jwt.decode(
             refresh_token, settings.SECRET_KEY, algorithms=[security.ALGORITHM]
         )
-        if not payload.get("refresh"):
-            raise HTTPException(status_code=400, detail="Invalid refresh token")
-        user_id = payload.get("sub")
-        if user_id is None:
-            raise HTTPException(status_code=400, detail="Invalid refresh token")
-    except (JWTError, Exception):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Could not validate credentials",
-        )
+    except JWTError:
+        raise invalid from None
+    user_id = payload.get("sub")
+    if not payload.get("refresh") or user_id is None:
+        raise invalid
 
     result = await db.execute(select(User).where(User.id == user_id))
     user = result.scalars().first()

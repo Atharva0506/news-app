@@ -1,4 +1,6 @@
 """Refresh tokens travel in the request body and are never accepted as access tokens."""
+import pytest
+
 from app.tests.conftest import API
 
 
@@ -30,7 +32,13 @@ async def test_refresh_needs_a_token(client):
 async def test_access_token_cannot_be_used_to_refresh(client):
     tokens = await _tokens(client)
     res = await client.post(f"{API}/auth/refresh", json={"refresh_token": tokens["access_token"]})
-    assert res.status_code == 403
+    assert res.status_code == 401
+
+
+@pytest.mark.parametrize("token", ["not-a-jwt", "a.b.c"])
+async def test_malformed_refresh_token_gets_401(client, token):
+    res = await client.post(f"{API}/auth/refresh", json={"refresh_token": token})
+    assert res.status_code == 401 and res.json()["detail"] == "Invalid refresh token"
 
 
 async def test_refresh_token_is_not_an_access_token(client):
