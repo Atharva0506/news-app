@@ -15,6 +15,7 @@ import { OptimizedImage } from "@/components/ui/optimized-image";
 import { ThemeToggle } from "@/components/ui/theme-toggle";
 import { useAuth } from "@/context/AuthContext";
 import { api } from "@/lib/api";
+import { safeExternalUrl } from "@/lib/safeUrl";
 import { SEOHead } from "@/components/SEOHead";
 
 interface ExploreArticle {
@@ -156,7 +157,7 @@ export default function Explore() {
             {/* Featured article (first one) */}
             {articles.length > 0 && (
               <motion.a
-                href={articles[0].url}
+                href={safeExternalUrl(articles[0].url)}
                 target="_blank"
                 rel="noopener noreferrer"
                 initial={{ opacity: 0, y: 12 }}
@@ -204,7 +205,7 @@ export default function Explore() {
             {articles.slice(1).map((article, index) => (
               <motion.a
                 key={article.id}
-                href={article.url}
+                href={safeExternalUrl(article.url)}
                 target="_blank"
                 rel="noopener noreferrer"
                 initial={{ opacity: 0, y: 12 }}

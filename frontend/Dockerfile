@@ -1,16 +1,20 @@
 # Stage 1: Build
-FROM node:18-alpine as builder
+# Node 20 matches CI; current dependencies require >= 20.19.
+FROM node:20-alpine AS builder
 
 WORKDIR /app
 
-# Install dependencies (use pnpm for speed/consistency if available, else npm)
-COPY package.json pnpm-lock.yaml* ./
-RUN npm install -g pnpm && pnpm install --frozen-lockfile
+# Same installer as CI (`npm i` with package-lock.json). package-lock is not
+# fully in sync with package.json, so `npm ci` would fail; see README issues.
+COPY package.json package-lock.json ./
+# --ignore-scripts: native node-only deps of the wallet adapters (usb, etc.)
+# need a C toolchain and are never used by the browser bundle.
+RUN npm install --no-audit --no-fund --ignore-scripts
 
 COPY . .
 
 # Build for production
-RUN pnpm build
+RUN npm run build
 
 # Stage 2: Serve
 FROM nginx:alpine

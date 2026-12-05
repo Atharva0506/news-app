@@ -1,4 +1,5 @@
 venv
+.venv
 __pycache__
 *.pyc
 *.pyo
@@ -10,5 +11,4 @@ env
 .git
 .pytest_cache
 .ruff_cache
-alembic/versions/*
 .DS_Store

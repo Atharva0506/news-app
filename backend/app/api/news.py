@@ -21,7 +21,7 @@ async def get_news_feed(
 ) -> Any:
     """
     Returns the user's daily news feed.
-    Uses the RSS + GDELT aggregator with DB-level caching (UserDailyCache).
+    Uses the RSS aggregator with DB-level caching (UserDailyCache).
     """
     from app.services.feed import generate_daily_for_user
 

@@ -5,7 +5,12 @@ from sqlalchemy import select
 from app.models.user import User
 
 @pytest.mark.asyncio
-async def test_verification_and_upgrade_flow(client: AsyncClient, db: AsyncSession):
+async def test_verification_and_upgrade_flow(client: AsyncClient, db: AsyncSession, monkeypatch):
+    from app.core.config import settings
+    from app.core.email import EmailService
+    # This test exercises the verification flow, so turn it on and stub out email.
+    monkeypatch.setattr(settings, "ENABLE_EMAIL_VERIFICATION", True)
+    monkeypatch.setattr(EmailService, "send_verification_email", staticmethod(lambda *a, **k: None))
     import uuid
     from unittest.mock import patch, AsyncMock
 
@@ -26,7 +31,7 @@ async def test_verification_and_upgrade_flow(client: AsyncClient, db: AsyncSessi
             "password": "password123",
             "full_name": "Verification Tester"
         }
-    response = await client.post("/auth/register", json=reg_data)
+    response = await client.post("/api/v1/auth/register", json=reg_data)
     assert response.status_code == 200
     user_data = response.json()
     assert user_data["is_verified"] is False
@@ -36,14 +41,14 @@ async def test_verification_and_upgrade_flow(client: AsyncClient, db: AsyncSessi
         "username": email,
         "password": "password123"
     }
-    response = await client.post("/auth/login", data=login_data)
+    response = await client.post("/api/v1/auth/login", data=login_data)
     assert response.status_code == 200
     token = response.json()["access_token"]
     headers = {"Authorization": f"Bearer {token}"}
 
     # 3. Try to Create Payment Intent (Should Fail)
     payment_data = {"amount": 0.1, "plan": "pro"}
-    response = await client.post("/payments/create", json=payment_data, headers=headers)
+    response = await client.post("/api/v1/payments/create", json=payment_data, headers=headers)
     assert response.status_code == 403
     assert "verify your email" in response.json()["detail"]
 
@@ -54,11 +59,11 @@ async def test_verification_and_upgrade_flow(client: AsyncClient, db: AsyncSessi
 
     # 5. Verify Email
     verify_data = {"token": verification_token}
-    response = await client.post("/auth/verify-email", json=verify_data)
+    response = await client.post("/api/v1/auth/verify-email", json=verify_data)
     assert response.status_code == 200
 
     # 6. Check Status
-    response = await client.get("/auth/me", headers=headers)
+    response = await client.get("/api/v1/auth/me", headers=headers)
     assert response.status_code == 200
     assert response.json()["is_verified"] is True
 
@@ -68,7 +73,7 @@ async def test_verification_and_upgrade_flow(client: AsyncClient, db: AsyncSessi
     # We can accept 200 or 500 (if real solana call fails) as success for THIS test (bypassing verification check)
 
     try:
-        response = await client.post("/payments/create", json=payment_data, headers=headers)
+        response = await client.post("/api/v1/payments/create", json=payment_data, headers=headers)
         if response.status_code == 500:
              # This is expected if solana service is not mocked and we are offline/no api key
              # But it means we passed the Auth check!
@@ -80,6 +85,6 @@ async def test_verification_and_upgrade_flow(client: AsyncClient, db: AsyncSessi
 
     # 8. Test Resend Verification (Short check)
     # User is already verified, should return message
-    response = await client.post("/auth/resend-verification", headers=headers)
+    response = await client.post("/api/v1/auth/resend-verification", headers=headers)
     assert response.status_code == 200
     assert response.json()["message"] == "Email already verified"

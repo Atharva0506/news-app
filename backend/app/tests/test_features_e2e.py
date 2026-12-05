@@ -45,7 +45,8 @@ async def test_user_preferences(client: AsyncClient):
     assert "Mars" in res.json()["favorite_keywords"]
 
 @pytest.mark.asyncio
-async def test_ai_features(client: AsyncClient):
+async def test_ai_features(client: AsyncClient, db):
+    from app.tests.conftest import set_plan
     import uuid
     email = f"ai_{uuid.uuid4()}@example.com"
     # Create User
@@ -53,6 +54,8 @@ async def test_ai_features(client: AsyncClient):
     res = await client.post("/api/v1/auth/login", data={"username": email, "password": "pass"})
     token = res.json()["access_token"]
     headers = {"Authorization": f"Bearer {token}"}
+
+    await set_plan(db, email, "free")  # signup starts a trial; this checks the free-plan gate
 
     # Test Ask AI (Free User -> Forbidden or Not Premium msg? Logic says generic verify then check logic)
     # The endpoint relies on `deps.get_current_premium_user` which raises 400 or 403.

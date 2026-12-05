@@ -29,7 +29,7 @@ async def explore_feed(
 ) -> List[dict]:
     """
     Public news feed — no login required.
-    Returns aggregated articles from RSS + GDELT.
+    Returns aggregated articles from the RSS feeds.
     """
     cat = category.lower() if category else None
     if cat and cat not in VALID_CATEGORIES:

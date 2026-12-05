@@ -24,6 +24,10 @@ from app.core.plan_checker import assert_deep_analysis_access, increment_deep_an
 logger = logging.getLogger("app.api.ai")
 router = APIRouter()
 
+# A backslash inside an f-string expression is a SyntaxError before
+# Python 3.12, and CI and the Dockerfile run 3.11, so keep it in a constant.
+REPORT_HEADER = "**Deep Analysis Report**\\n\\n"
+
 class ArticleContext(BaseModel):
     id: str
     title: str
@@ -58,7 +62,7 @@ async def process_article(
             yield f"data: {json.dumps({'status': 'starting', 'message': 'Loading cached analysis...'})}\n\n"
             await asyncio.sleep(0.5)
             
-            yield f"data: {json.dumps({'text': '**Deep Analysis Report**\\n\\n'})}\n\n"
+            yield f"data: {json.dumps({'text': REPORT_HEADER})}\n\n"
             report_body = (
                 f"**Summary**: {cached_result.get('summary_short', 'N/A')}\\n\\n"
                 f"**Sentiment**: {cached_result.get('sentiment', 'Neutral')}\\n"
@@ -129,7 +133,7 @@ async def process_article(
             yield f"data: {json.dumps({'status': 'progress', 'agent': 'reporter', 'message': 'Formatting report...'})}\n\n"
             
             # Optional UX: Stream the report text itself so frontend can show words appearing
-            yield f"data: {json.dumps({'text': '**Deep Analysis Report**\\n\\n'})}\n\n"
+            yield f"data: {json.dumps({'text': REPORT_HEADER})}\n\n"
             await asyncio.sleep(0.1)
             
             report_body = (

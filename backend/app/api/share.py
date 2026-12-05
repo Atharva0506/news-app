@@ -2,12 +2,14 @@
 Shareable Analysis API — public read, authenticated write.
 """
 
+import json
 import logging
 import uuid
 from typing import Any, Optional
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
@@ -19,10 +21,29 @@ logger = logging.getLogger("app.api.share")
 router = APIRouter()
 
 
+MAX_ANALYSIS_BYTES = 100_000
+
+
 class ShareCreate(BaseModel):
-    article_title: str
-    article_url: str
+    article_title: str = Field(max_length=500)
+    article_url: str = Field(max_length=2048)
     analysis_json: dict  # The full analysis JSON blob
+
+    @field_validator("article_url")
+    @classmethod
+    def http_url_only(cls, v: str) -> str:
+        # Rendered as a link on a public page: javascript:/data: URLs would be stored XSS.
+        parsed = urlparse(v.strip())
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise ValueError("article_url must be an http(s) URL")
+        return v.strip()
+
+    @field_validator("analysis_json")
+    @classmethod
+    def bounded_size(cls, v: dict) -> dict:
+        if len(json.dumps(v, default=str)) > MAX_ANALYSIS_BYTES:
+            raise ValueError("analysis is too large to share")
+        return v
 
 
 class ShareResponse(BaseModel):

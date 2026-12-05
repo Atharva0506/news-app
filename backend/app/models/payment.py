@@ -1,6 +1,6 @@
 from typing import Optional
 from datetime import datetime
-from sqlalchemy import String, Boolean, DateTime, Integer, ForeignKey, Enum as SqEnum, Float
+from sqlalchemy import String, Boolean, DateTime, Integer, BigInteger, ForeignKey, Enum as SqEnum, Float
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.sql import func
 import uuid
@@ -34,6 +34,13 @@ class PaymentTransaction(Base):
 
     amount: Mapped[float] = mapped_column(Float, nullable=False)
     currency: Mapped[str] = mapped_column(String, default="SOL")
+    # Price fixed by the server when the intent is created; verification
+    # compares against this, never against a client-supplied amount.
+    amount_lamports: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    # Solana Pay reference key: a one-off public key the payer's transfer
+    # instruction must include, binding the on-chain transfer to this intent.
+    reference: Mapped[Optional[str]] = mapped_column(String, unique=True, index=True, nullable=True)
+    network: Mapped[Optional[str]] = mapped_column(String, nullable=True)
 
     # Validation info
     # Signature is nullable initially (created at intent stage), populated after signing

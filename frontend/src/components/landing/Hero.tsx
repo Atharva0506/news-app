@@ -97,9 +97,10 @@ export function Hero() {
             className="flex items-center justify-center gap-8 sm:gap-12 mt-12"
           >
             {[
-              { value: "100+", label: "Active Users" },
-              { value: "1000+", label: "Articles Analyzed" },
-              { value: "99%", label: "Accuracy Rate" },
+              // Facts from the code (LangGraph nodes, LLM providers, RSS categories), not usage metrics.
+              { value: "4", label: "Agent Steps" },
+              { value: "2", label: "LLM Providers" },
+              { value: "8", label: "News Categories" },
             ].map((stat, i) => (
               <div key={i} className="text-center">
                 <div className="text-xl sm:text-2xl font-semibold tracking-tight">{stat.value}</div>
@@ -119,7 +120,7 @@ export function Hero() {
           {[
             { icon: Sparkles, label: "AI Summaries" },
             { icon: Shield, label: "Bias Detection" },
-            { icon: Zap, label: "Real-time Analysis" },
+            { icon: Zap, label: "On-demand Analysis" },
           ].map((item, i) => (
             <div
               key={i}

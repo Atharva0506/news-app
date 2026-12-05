@@ -39,6 +39,7 @@ lerna-debug.log*
 **/backend/dist/
 **/backend/build/
 **/backend/.env*
+!**/backend/.env.example
 **/backend/.venv/
 **/backend/env/
 **/backend/venv/
