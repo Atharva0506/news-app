@@ -4,11 +4,12 @@ import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { useState } from "react";
 import { VideoModal } from "./VideoModal";
+import { DemoVideoCard } from "./DemoVideoCard";
 
 export function Hero() {
   const [isVideoOpen, setIsVideoOpen] = useState(false);
   return (
-    <section className="relative min-h-[90vh] flex items-center justify-center overflow-hidden bg-gradient-hero pt-14">
+    <section className="relative min-h-[90vh] flex items-center justify-center overflow-hidden bg-gradient-hero pt-14 pb-16">
       {/* Background decoration — subtle */}
       <div className="absolute inset-0 overflow-hidden pointer-events-none">
         <div className="absolute top-1/3 left-1/4 w-[500px] h-[500px] bg-accent/5 rounded-full blur-[100px]" />
@@ -83,11 +84,7 @@ export function Hero() {
             </a>
           </motion.div>
 
-          <VideoModal
-            isOpen={isVideoOpen}
-            onClose={() => setIsVideoOpen(false)}
-            videoSrc="/News AI Demo.webm"
-          />
+          <VideoModal isOpen={isVideoOpen} onClose={() => setIsVideoOpen(false)} />
 
           {/* Stats */}
           <motion.div
@@ -131,6 +128,8 @@ export function Hero() {
             </div>
           ))}
         </motion.div>
+
+        <DemoVideoCard onPlay={() => setIsVideoOpen(true)} />
       </div>
     </section>
   );
