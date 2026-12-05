@@ -453,15 +453,17 @@ It sends one short prompt to each provider without fallback and prints provider,
 
 ## Usage limits (enforced by the API)
 
-| Limit | Free | Trial (3 days) | Pro |
-|---|---|---|---|
-| AI tokens per UTC day (Ask AI, daily briefing, support chat) | 1,000 | 10,000 | 10,000 |
-| Deep analyses per UTC day | 0 | 1 | 3 |
-| Feed refreshes per UTC day | 1 | unlimited | unlimited |
+| Limit | Free | Trial (3 days) | Pro | Admin |
+|---|---|---|---|---|
+| AI tokens per UTC day (Ask AI, daily briefing, support chat) | 1,000 | 10,000 | 10,000 | 200,000 |
+| Deep analyses per UTC day | 0 | 1 | 3 | 50 |
+| Feed refreshes per UTC day | 1 | unlimited | unlimited | unlimited |
+
+Admin limits apply to superusers whatever their plan. They are higher but still capped, so a runaway loop on an admin account cannot run up an unbounded bill. No API can make a user a superuser; it is set in the database.
 
 - The token meter counts tokens the model generates, using the provider's count when it reports one. It is checked before each call, so one call can end slightly over the limit.
 - A deep analysis is reserved with one conditional `UPDATE ... WHERE count < limit`, so parallel requests cannot exceed the limit. A partial or failed analysis gives its reservation back.
-- Per-IP rate limits: login and register 5/minute, support chat 10/minute.
+- Per-IP rate limits: login and register 5/minute, forgot-password and resend-verification 3/minute, support chat 10/minute.
 
 ## Security notes
 

@@ -47,10 +47,10 @@ async def generate_daily_for_user(user_id: uuid.UUID, db: AsyncSession, force_re
     # 3. Skip Limits (We want unlimited refresh)
     # Allows generation if cache exists or user forces refresh
 
-    from app.core.plan_checker import check_trial_expiration
+    from app.core.plan_checker import check_plan_expiration
 
     # Check trial expiration first
-    user = await check_trial_expiration(user, db)
+    user = await check_plan_expiration(user, db)
 
     # 4. Fetch News from Provider
     # Fetch Preferences
