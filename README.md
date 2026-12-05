@@ -434,7 +434,7 @@ Every LLM call writes one row to `agent_runs`: run id, endpoint, node, article i
 
 ### Checking the models
 
-Providers retire models: a retired model shows up in the run log as `model_unavailable`. To check every configured provider and model directly, run this from `backend/`, locally or in a Render shell:
+Providers retire models: a retired model shows up in the run log as `model_unavailable`. To check every configured provider and model directly, run this from `backend/` with the production keys in the environment (Render's web shell needs a paid instance):
 
 ```bash
 python -m app.services.ai_agents.model_check
@@ -469,6 +469,7 @@ It sends one short prompt to each provider without fallback and prints provider,
 - **Rendering model output.** LLM answers, saved chats and public shared analyses render through `SafeMarkdown`: raw HTML is dropped, images are not loaded (an injected image URL could leak data), and links keep only `http(s)` and open without a referrer.
 - **Secrets.** Only the merchant's public wallet address is payment config. Keys come from environment variables and are not in the repository or the Docker image. Every log line goes through `redact()`, which removes configured secrets, key and JWT shapes, and `user:password@` in URLs, and masks e-mail addresses.
 - **Auth.** Refresh tokens are sent in the request body and are rejected as access tokens. Expired or invalid tokens get `401`, so the client refreshes. Admin endpoints need `is_superuser`, which no API can set.
+- **Accounts.** Passwords must be 8–128 characters (bcrypt). Changing the password needs the current one. E-mail addresses are case-insensitive. Verification and reset links carry a random token whose SHA-256 hash is the only thing stored. Verification links expire after 24 hours, reset links after 1 hour, and both work once. `/forgot-password` answers the same whether or not the account exists. `/forgot-password` and `/resend-verification` allow 3 requests a minute per IP, login and sign-up 5.
 - **Payments.** See [What `/payments/verify` checks](#solana-payment-flow).
 
 ## Backups and restore
@@ -512,6 +513,7 @@ Problems found in production or in review, and the commits that fixed them.
 | `/health` answered 200 with the database down, and the scheduled check passed on "degraded". | 503 without a database; the workflow fails and opens an issue. | [`d1a75bb`](https://github.com/Atharva0506/news-app/commit/d1a75bb), [`869d9c1`](https://github.com/Atharva0506/news-app/commit/869d9c1) |
 | Groq retired `llama-3.1-8b-instant`, so every fallback call failed with 404 `model_not_found`. A Gemini outage would have left no working provider. | Default Groq model is `openai/gpt-oss-20b`; a retired model is logged as `model_unavailable`; a live model check command. | [`9b879ab`](https://github.com/Atharva0506/news-app/commit/9b879ab), [`9803f88`](https://github.com/Atharva0506/news-app/commit/9803f88) |
 | Rebuilding the expired daily feed used up the free plan's one manual refresh. | Only a refresh the user asks for counts. | [`f466ed4`](https://github.com/Atharva0506/news-app/commit/f466ed4) |
+| Sign-up, reset and password change accepted any password (empty too); a stolen access token could change the password; reset and verification tokens were stored in plain text; verification links never expired although the e-mail said 24 hours; reset e-mails could be sent to any inbox without limit; `User@x.com` and `user@x.com` were separate accounts. | 8–128 character rule, current password required to change it, hashed single-use tokens with enforced expiry, 3/minute limit on e-mail endpoints, case-insensitive addresses. | [`6e1cb0f`](https://github.com/Atharva0506/news-app/commit/6e1cb0f), [`a228aa7`](https://github.com/Atharva0506/news-app/commit/a228aa7), [`4b41941`](https://github.com/Atharva0506/news-app/commit/4b41941), [`f2ee833`](https://github.com/Atharva0506/news-app/commit/f2ee833) |
 
 ## 🚀 Key Features
 
