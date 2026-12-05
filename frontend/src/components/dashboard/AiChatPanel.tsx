@@ -6,9 +6,9 @@ import { Input } from "@/components/ui/input";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { useAuth } from "@/context/AuthContext";
-import { api, API_URL } from "@/lib/api";
+import { api, API_URL, apiErrorFrom, errorMessage } from "@/lib/api";
 import { toast } from "sonner";
-import ReactMarkdown from "react-markdown";
+import { SafeMarkdown } from "@/components/SafeMarkdown";
 import { ShareModal } from "@/components/dashboard/ShareModal";
 
 interface Article {
@@ -129,7 +129,7 @@ export function AiChatPanel({
         }),
       });
 
-      if (!response.ok || !response.body) throw new Error("Processing failed");
+      if (!response.ok || !response.body) throw await apiErrorFrom(response, "Processing failed");
 
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
@@ -169,8 +169,8 @@ export function AiChatPanel({
           }
         }
       }
-    } catch {
-      toast.error("Failed to get answer from AI");
+    } catch (err) {
+      toast.error(errorMessage(err, "Failed to get answer from AI"));
     } finally {
       setIsAiLoading(false);
       window.dispatchEvent(new Event('usage-updated'));
@@ -209,7 +209,7 @@ export function AiChatPanel({
         }),
       });
 
-      if (!response.ok || !response.body) throw new Error("Processing failed");
+      if (!response.ok || !response.body) throw await apiErrorFrom(response, "Processing failed");
 
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
@@ -234,7 +234,13 @@ export function AiChatPanel({
                 setAiProcessStatus(data);
               } else if (data.status === "complete") {
                 setAiProcessStatus(null);
-                toast.success("Analysis Complete!");
+                if (data.article?.degraded) {
+                  toast.warning("Partial analysis", {
+                    description: "Some steps could not run. Try again later for a full report.",
+                  });
+                } else {
+                  toast.success("Analysis Complete!");
+                }
 
                 const updatedArticle = {
                   ...selectedArticle,
@@ -267,8 +273,8 @@ export function AiChatPanel({
           }
         }
       }
-    } catch {
-      toast.error("AI Processing failed");
+    } catch (err) {
+      toast.error(errorMessage(err, "AI Processing failed"));
       setAiProcessStatus(null);
     } finally {
       setIsAiLoading(false);
@@ -525,7 +531,7 @@ export function AiChatPanel({
                       }`}
                   >
                     <div className="prose prose-sm dark:prose-invert max-w-none [&>*:first-child]:mt-0 [&>*:last-child]:mb-0">
-                      <ReactMarkdown>{msg.content}</ReactMarkdown>
+                      <SafeMarkdown>{msg.content}</SafeMarkdown>
                     </div>
                   </div>
                 </div>

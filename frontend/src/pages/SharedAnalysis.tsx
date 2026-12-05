@@ -4,7 +4,7 @@ import { Sparkles, ExternalLink, Eye, Clock, ArrowLeft, Loader2 } from "lucide-r
 import { Button } from "@/components/ui/button";
 import { ThemeToggle } from "@/components/ui/theme-toggle";
 import { api } from "@/lib/api";
-import ReactMarkdown from "react-markdown";
+import { SafeMarkdown } from "@/components/SafeMarkdown";
 import { safeExternalUrl } from "@/lib/safeUrl";
 
 interface SharedData {
@@ -129,7 +129,7 @@ export default function SharedAnalysis() {
                 {msg.role === "user" ? "Question" : "AI Analysis"}
               </p>
               <div className="prose prose-sm dark:prose-invert max-w-none">
-                <ReactMarkdown>{msg.content}</ReactMarkdown>
+                <SafeMarkdown>{msg.content}</SafeMarkdown>
               </div>
             </div>
           ))}

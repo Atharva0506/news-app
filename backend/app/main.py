@@ -6,7 +6,7 @@ from app.core.config import settings
 from app.core.logging_config import setup_logging
 from app.core.cache import cache
 from app.core.rate_limit import limiter
-from app.api import auth, news, payments, ai, preferences, chat, support, onboarding, explore, share
+from app.api import admin, auth, news, payments, ai, preferences, chat, support, onboarding, explore, share
 
 import logging
 import time
@@ -85,6 +85,7 @@ app.include_router(chat.router, prefix=f"{settings.API_V1_STR}/chat", tags=["cha
 app.include_router(support.router, prefix=f"{settings.API_V1_STR}/support", tags=["support"])
 app.include_router(explore.router, prefix=f"{settings.API_V1_STR}/explore", tags=["explore"])
 app.include_router(share.router, prefix=f"{settings.API_V1_STR}/share", tags=["share"])
+app.include_router(admin.router, prefix=f"{settings.API_V1_STR}/admin", tags=["admin"])
 
 @app.api_route("/", methods=["GET", "HEAD"])
 async def root():
@@ -122,10 +123,12 @@ async def health_check():
     hours, remainder = divmod(uptime_seconds, 3600)
     minutes, seconds = divmod(remainder, 60)
 
-    all_healthy = cache_ok and db_ok
+    # No database = the API cannot serve anything: 503, so monitors notice.
+    # A cache failure only slows things down (in-memory fallback): still 200.
+    status = "healthy" if (cache_ok and db_ok) else ("degraded" if db_ok else "unhealthy")
 
-    return {
-        "status": "healthy" if all_healthy else "degraded",
+    body = {
+        "status": status,
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "uptime": f"{hours}h {minutes}m {seconds}s",
         "uptime_seconds": uptime_seconds,
@@ -135,4 +138,5 @@ async def health_check():
         },
         "environment": settings.APP_ENV,
     }
+    return JSONResponse(status_code=200 if db_ok else 503, content=body)
 

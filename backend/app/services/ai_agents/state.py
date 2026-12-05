@@ -1,4 +1,5 @@
-from typing import List, Optional, TypedDict
+import operator
+from typing import Annotated, List, Optional, TypedDict
 
 class AgentState(TypedDict):
     # Input
@@ -20,3 +21,5 @@ class AgentState(TypedDict):
     quality_score: float
     is_duplicate: bool
     error: Optional[str]
+    # Steps whose LLM call failed and that returned placeholder output instead.
+    degraded: Annotated[List[str], operator.add]

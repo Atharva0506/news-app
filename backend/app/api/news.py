@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from typing import Any, List, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -24,6 +25,15 @@ async def get_news_feed(
     Uses the RSS aggregator with DB-level caching (UserDailyCache).
     """
     from app.services.feed import generate_daily_for_user
+
+    # Free plan: one feed refresh per UTC day (the same rule the dashboard shows).
+    if refresh and current_user.plan_type == "free":
+        last = current_user.last_news_refresh_date
+        if last and last.astimezone(timezone.utc).date() >= datetime.now(timezone.utc).date():
+            raise HTTPException(
+                status_code=403,
+                detail="Free plan: 1 feed refresh per day. Upgrade to Pro for unlimited refreshes.",
+            )
 
     try:
         articles = await generate_daily_for_user(

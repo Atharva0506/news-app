@@ -84,8 +84,9 @@ class NewsAggregator:
         unique.sort(key=lambda a: a.published_at, reverse=True)
         feed = unique[:limit]
 
-        # Update cache
-        _cache[key] = (feed, time.time())
+        # Cache only a non-empty feed: after a timeout or outage the next request retries.
+        if feed:
+            _cache[key] = (feed, time.time())
         logger.info("Aggregated %d articles for %s (deduped from %d)", len(feed), key, len(all_articles))
 
         return feed

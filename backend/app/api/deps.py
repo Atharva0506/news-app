@@ -34,12 +34,15 @@ async def get_current_user(
             token, settings.SECRET_KEY, algorithms=[security.ALGORITHM]
         )
         token_data = TokenPayload(**payload)
-        if token_data.sub is None:
-            raise HTTPException(status_code=403, detail="Could not validate credentials")
     except (JWTError, ValidationError):
+        token_data, payload = None, {}
+    # Expired, invalid, or a refresh token (which only buys a new access token):
+    # 401, so the client knows to refresh or sign in again.
+    if token_data is None or token_data.sub is None or payload.get("refresh"):
         raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
+            status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Could not validate credentials",
+            headers={"WWW-Authenticate": "Bearer"},
         )
 
     # In Pydantic v2/SQLAlchemy, get might not work with Async. Use select.
@@ -73,9 +76,7 @@ def get_current_active_superuser(
     current_user: User = Depends(get_current_user),
 ) -> User:
     if not current_user.is_superuser:
-        raise HTTPException(
-            status_code=400, detail="The user doesn't have enough privileges"
-        )
+        raise HTTPException(status_code=403, detail="Not enough privileges")
     return current_user
 
 def get_current_premium_user(
@@ -115,7 +116,7 @@ async def get_current_user_optional(
     except (JWTError, ValidationError):
         return None
 
-    if token_data.sub is None:
+    if token_data.sub is None or payload.get("refresh"):
         return None
 
     result = await db.execute(select(User).where(User.id == token_data.sub))

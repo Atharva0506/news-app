@@ -6,7 +6,7 @@ import { MessageSquare, Calendar, Trash2, ChevronDown, ChevronUp, Bot, User as U
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
 import { motion, AnimatePresence } from "framer-motion";
-import ReactMarkdown from "react-markdown";
+import { SafeMarkdown } from "@/components/SafeMarkdown";
 
 interface ChatMessage {
     role: "user" | "ai";
@@ -174,7 +174,7 @@ const SavedChatsList = () => {
                                                         }`}>
                                                         {msg.role === "ai" ? (
                                                             <div className="prose prose-sm dark:prose-invert max-w-none">
-                                                                <ReactMarkdown>{msg.content}</ReactMarkdown>
+                                                                <SafeMarkdown>{msg.content}</SafeMarkdown>
                                                             </div>
                                                         ) : (
                                                             msg.content

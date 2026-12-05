@@ -19,6 +19,27 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * Build an ApiError from a failed response, using the server's message when it
+ * sent one. `detail` may be a string, `{ error_code, message }` or a list of
+ * validation errors (422); a rate limit (429) sends `{ error }` instead.
+ */
+export async function apiErrorFrom(response: Response, fallback: string): Promise<ApiError> {
+  const body = await response.json().catch(() => null);
+  const detail = body?.detail;
+  let message = fallback;
+  if (typeof detail === "string") message = detail;
+  else if (typeof detail?.message === "string") message = detail.message;
+  else if (Array.isArray(detail) && typeof detail[0]?.msg === "string") message = detail[0].msg;
+  else if (response.status === 429) message = "Too many attempts. Please wait a minute and try again.";
+  return new ApiError(response.status, message);
+}
+
+/** The message to show for an error caught around a fetch: server text, or the fallback. */
+export function errorMessage(err: unknown, fallback: string): string {
+  return err instanceof ApiError ? err.message : fallback;
+}
+
 let isRefreshing = false;
 let refreshSubscribers: ((token: string) => void)[] = [];
 
@@ -47,34 +68,12 @@ async function fetchWithAuth(endpoint: string, options: RequestInit = {}) {
 
     if (!response.ok) {
       if (response.status === 429) {
-
-        const retryMsg = "";
-        try {
-          await response.clone().json();
-        } catch (_e) {
-          // Rate limit response may not be JSON — ignore parse error
-        }
-
-        toast.error("You’ve hit today’s free AI usage limit. Please try again later or upgrade to Pro.", {
-          description: "AI Limit Reached"
-        });
-
-        throw new ApiError(429, "AI Usage Limit Reached");
+        // Either a daily AI allowance or a per-minute rate limit: show what the server said.
+        const error = await apiErrorFrom(response, "Too many requests. Please try again in a minute.");
+        toast.error(error.message);
+        throw error;
       }
-      const errorData = await response.json().catch(() => ({}));
-
-      if (response.status >= 500) {
-        api.support.reportError({
-          error: errorData.detail || "Unknown 500 Error",
-          url: endpoint,
-          componentStack: "FetchWithAuth Automatic Report"
-        });
-      }
-
-      throw new ApiError(
-        response.status,
-        errorData.detail || "An unexpected error occurred"
-      );
+      throw await apiErrorFrom(response, "An unexpected error occurred");
     }
 
     if (response.status === 204) {
@@ -107,7 +106,12 @@ async function fetchWithAuth(endpoint: string, options: RequestInit = {}) {
           isRefreshing = true;
 
           try {
-            const refreshRes = await fetch(`${API_URL}/auth/refresh?refresh_token=${refreshToken}`, { method: "POST" });
+            // In the body, not the URL: URLs end up in access logs.
+            const refreshRes = await fetch(`${API_URL}/auth/refresh`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ refresh_token: refreshToken }),
+            });
 
             if (refreshRes.ok) {
               const data = await refreshRes.json();
@@ -163,21 +167,21 @@ export const api = {
         body: new URLSearchParams(data), // OAuthFormRequest expects form data
         headers: { "Content-Type": "application/x-www-form-urlencoded" }
       }).then(async res => {
-        if (!res.ok) throw new ApiError(res.status, (await res.json()).detail);
+        if (!res.ok) throw await apiErrorFrom(res, "Login failed");
         return res.json();
       }),
     signup: (data: { email: string; password: string; full_name: string }) => fetchWithAuth("/auth/register", { method: "POST", body: JSON.stringify(data) }),
     me: () => fetchWithAuth("/auth/me"),
-    updateProfile: (data: { full_name?: string; password?: string }) => fetchWithAuth("/auth/me", { method: "PUT", body: JSON.stringify(data) }),
+    updateProfile: (data: { full_name?: string; password?: string; current_password?: string }) => fetchWithAuth("/auth/me", { method: "PUT", body: JSON.stringify(data) }),
     usage: () => fetchWithAuth("/auth/me/usage"),
-    refresh: (token: string) => fetchWithAuth(`/auth/refresh?refresh_token=${token}`, { method: "POST" }),
+    refresh: (token: string) => fetchWithAuth("/auth/refresh", { method: "POST", body: JSON.stringify({ refresh_token: token }) }),
     deleteAccount: () => fetchWithAuth("/auth/me", { method: "DELETE" }),
     verifyEmail: (token: string) => fetch(`${API_URL}/auth/verify-email`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ token })
     }).then(async res => {
-      if (!res.ok) throw new ApiError(res.status, (await res.json()).detail);
+      if (!res.ok) throw await apiErrorFrom(res, "Verification failed. The link may be invalid or expired.");
       return res.json();
     }),
     forgotPassword: (email: string) => fetch(`${API_URL}/auth/forgot-password`, {
@@ -185,7 +189,7 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ email })
     }).then(async res => {
-      if (!res.ok) throw new ApiError(res.status, (await res.json()).detail);
+      if (!res.ok) throw await apiErrorFrom(res, "Failed to send reset link");
       return res.json();
     }),
     resetPassword: (token: string, new_password: string) => fetch(`${API_URL}/auth/reset-password`, {
@@ -193,7 +197,7 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ token, new_password })
     }).then(async res => {
-      if (!res.ok) throw new ApiError(res.status, (await res.json()).detail);
+      if (!res.ok) throw await apiErrorFrom(res, "Failed to reset password");
       return res.json();
     }),
     resendVerification: () => fetchWithAuth("/auth/resend-verification", { method: "POST" }),
@@ -209,7 +213,6 @@ export const api = {
 
       return fetchWithAuth(`/news/feed?${params.toString()}`);
     },
-    getArticle: (id: string) => fetchWithAuth(`/news/${id}`),
   },
   ai: {
     ask: (data: { question: string; article_id?: string; context?: string }) =>
@@ -249,12 +252,6 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ message, history })
     }),
-    reportError: (data: { error: string; componentStack?: string; url?: string }) =>
-      fetch(`${API_URL}/support/report-error`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(data)
-      }).catch(err => console.error("Failed to report error:", err))
   },
   chat: {
     list: () => fetchWithAuth("/chat/"),

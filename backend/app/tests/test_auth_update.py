@@ -35,8 +35,19 @@ async def test_update_profile(client: AsyncClient):
     response = await client.get("/api/v1/auth/me", headers=headers)
     assert response.json()["full_name"] == "New Name"
 
-    # 5. Update Password
+    # 5. Update Password: the current password is required and must be right
     response = await client.put("/api/v1/auth/me", json={"password": "newpassword456"}, headers=headers)
+    assert response.status_code == 400
+    response = await client.put(
+        "/api/v1/auth/me", json={"password": "newpassword456", "current_password": "wrong-password"}, headers=headers
+    )
+    assert response.status_code == 400 and response.json()["detail"] == "Current password is incorrect"
+    response = await client.put("/api/v1/auth/me", json={"password": "short", "current_password": "password123"},
+                                headers=headers)
+    assert response.status_code == 422
+    response = await client.put(
+        "/api/v1/auth/me", json={"password": "newpassword456", "current_password": "password123"}, headers=headers
+    )
     assert response.status_code == 200
 
     # 6. Login with new password

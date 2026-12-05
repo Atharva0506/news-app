@@ -2,50 +2,84 @@ name: Health Check
 
 on:
   schedule:
-    # Run every 15 minutes to check if Render is sleeping and wake it up
+    # Every 15 minutes: wakes Render's free instance and checks production.
     - cron: '*/15 * * * *'
-  workflow_dispatch: # Allow manual trigger
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write  # open, comment on and close the "production-health" issue
+
+env:
+  BACKEND_HEALTH_URL: https://news-app-1-reaf.onrender.com/health
+  FRONTEND_URL: https://newsai.atharvanaik.me/
+  ISSUE_LABEL: production-health
 
 jobs:
-  # ──────────────────────────────────────────────
-  # Production Health Check & Keep-Alive
-  # ──────────────────────────────────────────────
   health-check:
     name: Production Health Check
     runs-on: ubuntu-latest
 
     steps:
-      - name: Ping backend health endpoint
+      - name: Check backend health
         run: |
-          echo "🔄 Pinging production backend..."
-          MAX_RETRIES=15
-          WAIT_TIME=30
-          
-          for i in $(seq 1 $MAX_RETRIES); do
-            # Use curl with built-in quick retries for temporary network blips
-            if RESPONSE=$(curl -sf --retry 2 --retry-delay 2 --max-time 15 \
-              https://news-app-1-reaf.onrender.com/health \
-              2>&1); then
-              echo "✅ Backend is healthy on attempt $i!"
-              echo "$RESPONSE" | python3 -m json.tool 2>/dev/null || echo "$RESPONSE"
-              exit 0
+          # Render's free plan sleeps; give a cold start up to ~7 minutes.
+          for i in $(seq 1 15); do
+            CODE=$(curl -s -o body.json -w "%{http_code}" --max-time 20 "$BACKEND_HEALTH_URL" || echo 000)
+            if [ "$CODE" = "200" ]; then
+              STATUS=$(python3 -c "import json; print(json.load(open('body.json')).get('status'))")
+              python3 -m json.tool body.json || true
+              if [ "$STATUS" = "healthy" ]; then
+                echo "Backend healthy (attempt $i)"
+                exit 0
+              fi
+              echo "::error::Backend answered 200 but status is '$STATUS'"
+              exit 1
             fi
-            
-            echo "⚠️ Attempt $i/$MAX_RETRIES failed (Backend may be cold starting). Waiting ${WAIT_TIME}s..."
-            if [ $i -lt $MAX_RETRIES ]; then sleep $WAIT_TIME; fi
+            if [ "$CODE" = "503" ]; then
+              cat body.json || true
+              echo "::error::Backend unhealthy (503): database unreachable"
+              exit 1
+            fi
+            echo "Attempt $i/15: HTTP $CODE (may be cold starting), retrying in 30s"
+            sleep 30
           done
-          
-          echo "❌ Final health check failed after $((MAX_RETRIES * WAIT_TIME / 60)) minutes."
+          echo "::error::Backend did not answer within ~7 minutes"
           exit 1
 
-      - name: Ping frontend
+      - name: Check frontend
         run: |
-          echo "🔄 Pinging production frontend..."
-          HTTP_STATUS=$(curl -sf -o /dev/null -w "%{http_code}" --max-time 15 \
-            https://newsai.atharvanaik.me/ \
-            2>&1) || true
-          if [ "$HTTP_STATUS" = "200" ]; then
-            echo "✅ Frontend is healthy (HTTP $HTTP_STATUS)"
-          else
-            echo "⚠️ Frontend returned HTTP $HTTP_STATUS"
+          CODE=$(curl -s -o /dev/null -w "%{http_code}" --max-time 20 "$FRONTEND_URL" || echo 000)
+          echo "Frontend HTTP $CODE"
+          [ "$CODE" = "200" ] || { echo "::error::Frontend returned HTTP $CODE"; exit 1; }
+
+      - name: Open or update the outage issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          gh label create "$ISSUE_LABEL" --color B60205 --description "Production health check failing" --force
+          NUM=$(gh issue list --state open --label "$ISSUE_LABEL" --json number --jq '.[0].number // empty')
+          if [ -z "$NUM" ]; then
+            gh issue create --title "Production health check failing" --label "$ISSUE_LABEL" \
+              --body "The scheduled health check failed at $NOW. Run: $RUN_URL. This issue closes itself when the check passes again."
+            exit 0
           fi
+          # At most one comment per hour while the outage lasts.
+          UPDATED=$(gh issue view "$NUM" --json updatedAt --jq .updatedAt)
+          if [ $(( $(date -u +%s) - $(date -u -d "$UPDATED" +%s) )) -ge 3600 ]; then
+            gh issue comment "$NUM" --body "Still failing at $NOW. Run: $RUN_URL"
+          fi
+
+      - name: Close the outage issue
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          for NUM in $(gh issue list --state open --label "$ISSUE_LABEL" --json number --jq '.[].number'); do
+            gh issue close "$NUM" --comment "Health check passing again at $(date -u +%Y-%m-%dT%H:%M:%SZ)."
+          done

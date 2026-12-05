@@ -1,9 +1,9 @@
 venv
 .venv
-__pycache__
-*.pyc
-*.pyo
-*.pyd
+**/__pycache__
+**/*.pyc
+**/*.pyo
+**/*.pyd
 .Python
 env
 .env
@@ -12,3 +12,15 @@ env
 .pytest_cache
 .ruff_cache
 .DS_Store
+
+# Never ship keys, local data or test-only files in the image.
+*.pem
+*.key
+*.p12
+id_rsa*
+*.log
+.coverage
+htmlcov
+.mypy_cache
+app/tests
+docker-compose*.yml

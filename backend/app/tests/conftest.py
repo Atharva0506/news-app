@@ -108,13 +108,11 @@ async def register_and_login(client: AsyncClient, password: str = "password123")
 
 @pytest.fixture(autouse=True)
 def _no_real_llm(monkeypatch):
-    """Tests never call real LLM providers; tests that need a model patch in a fake."""
+    """Tests never call real LLM providers; tests that need a model set fake providers."""
     from app.services.ai_agents.llm_manager import llm_manager
 
-    def blocked(*args, **kwargs):
-        raise RuntimeError("Real LLM calls are disabled in tests")
-
-    monkeypatch.setattr(llm_manager, "get_llm", blocked)
+    monkeypatch.setattr(llm_manager, "providers", [])
+    monkeypatch.setattr(llm_manager, "_next_primary", 0)
 
 
 async def set_plan(session: AsyncSession, email: str, plan: str) -> None:

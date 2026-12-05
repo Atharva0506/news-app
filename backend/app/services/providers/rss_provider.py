@@ -93,6 +93,8 @@ class RSSProvider(BaseNewsProvider):
     def __init__(self):
         # ETag / Last-Modified cache per feed URL  →  { url: (etag, modified) }
         self._etag_cache: Dict[str, Tuple[Optional[str], Optional[str]]] = {}
+        # Last parsed articles per feed URL, returned again on 304 Not Modified.
+        self._last_articles: Dict[str, List[ArticleResult]] = {}
 
     async def _fetch_feed(
         self, client: httpx.AsyncClient, url: str, source_name: str, category: str
@@ -101,7 +103,8 @@ class RSSProvider(BaseNewsProvider):
         headers: Dict[str, str] = {"User-Agent": "NewsAI/2.0 (+https://newsai.atharvanaik.me)"}
 
         # Conditional request
-        cached = self._etag_cache.get(url)
+        # Only ask "modified since?" when we still have the articles to fall back on.
+        cached = self._etag_cache.get(url) if url in self._last_articles else None
         if cached:
             etag, modified = cached
             if etag:
@@ -113,7 +116,7 @@ class RSSProvider(BaseNewsProvider):
             resp = await client.get(url, headers=headers, timeout=12.0, follow_redirects=True)
 
             if resp.status_code == 304:
-                return []  # not modified
+                return list(self._last_articles.get(url, []))  # not modified: same articles
 
             if resp.status_code >= 400:
                 logger.warning("RSS %s returned %d", url, resp.status_code)
@@ -152,6 +155,7 @@ class RSSProvider(BaseNewsProvider):
                 )
             )
 
+        self._last_articles[url] = articles
         return articles
 
     # ── Public interface ──────────────────────────────────────────────────

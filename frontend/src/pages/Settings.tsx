@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 import { useAuth } from "@/context/AuthContext";
-import { api } from "@/lib/api";
+import { api, errorMessage } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { toast } from "sonner";
@@ -508,20 +508,23 @@ function EditProfileDialog({ user }: { user: { full_name?: string; email?: strin
 }
 
 function ChangePasswordDialog() {
+    const [currentPassword, setCurrentPassword] = useState("");
     const [password, setPassword] = useState("");
     const [open, setOpen] = useState(false);
     const [loading, setLoading] = useState(false);
+    const valid = currentPassword.length > 0 && password.length >= 8;
 
     const handleSave = async () => {
-        if (!password) return;
+        if (!valid) return;
         setLoading(true);
         try {
-            await api.auth.updateProfile({ password });
+            await api.auth.updateProfile({ password, current_password: currentPassword });
             toast.success("Password updated successfully!");
             setOpen(false);
             setPassword("");
-        } catch (_e: unknown) {
-            toast.error("Failed to update password");
+            setCurrentPassword("");
+        } catch (e: unknown) {
+            toast.error(errorMessage(e, "Failed to update password"));
         } finally {
             setLoading(false);
         }
@@ -536,23 +539,35 @@ function ChangePasswordDialog() {
                 <AlertDialogHeader>
                     <AlertDialogTitle>Change Password</AlertDialogTitle>
                     <AlertDialogDescription>
-                        Enter your new password below. You'll need to login again with the new password.
+                        Enter your current password and a new one of at least 8 characters.
                     </AlertDialogDescription>
                 </AlertDialogHeader>
                 <div className="space-y-4 py-4">
+                    <div className="space-y-2">
+                        <label className="text-sm font-medium">Current Password</label>
+                        <Input
+                            type="password"
+                            value={currentPassword}
+                            onChange={(e) => setCurrentPassword(e.target.value)}
+                            placeholder="Enter current password"
+                            autoComplete="current-password"
+                        />
+                    </div>
                     <div className="space-y-2">
                         <label className="text-sm font-medium">New Password</label>
                         <Input
                             type="password"
                             value={password}
                             onChange={(e) => setPassword(e.target.value)}
-                            placeholder="Enter new password"
+                            placeholder="At least 8 characters"
+                            minLength={8}
+                            autoComplete="new-password"
                         />
                     </div>
                 </div>
                 <AlertDialogFooter>
                     <AlertDialogCancel>Cancel</AlertDialogCancel>
-                    <AlertDialogAction onClick={(e) => { e.preventDefault(); handleSave(); }} disabled={loading || !password}>
+                    <AlertDialogAction onClick={(e) => { e.preventDefault(); handleSave(); }} disabled={loading || !valid}>
                         {loading ? "Updating..." : "Update Password"}
                     </AlertDialogAction>
                 </AlertDialogFooter>

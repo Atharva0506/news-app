@@ -8,8 +8,8 @@ async def test_get_news_feed(client: AsyncClient):
     # Register/Login
     import uuid
     email = f"news_{uuid.uuid4()}@example.com"
-    await client.post("/api/v1/auth/register", json={"email": email, "password": "pass", "full_name": "NewsUser"})
-    res = await client.post("/api/v1/auth/login", data={"username": email, "password": "pass"})
+    await client.post("/api/v1/auth/register", json={"email": email, "password": "password123", "full_name": "NewsUser"})
+    res = await client.post("/api/v1/auth/login", data={"username": email, "password": "password123"})
     token = res.json()["access_token"]
     headers = {"Authorization": f"Bearer {token}"}
 

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { ApiError, API_URL } from "@/lib/api";
+import { ApiError, API_URL, apiErrorFrom, errorMessage } from "@/lib/api";
 
 describe("ApiError", () => {
   it("should create an error with status and message", () => {
@@ -43,5 +43,75 @@ describe("API_URL", () => {
   it("should contain a valid URL structure", () => {
     // The URL should start with http:// or https://
     expect(API_URL).toMatch(/^https?:\/\//);
+  });
+});
+
+describe("apiErrorFrom", () => {
+  it("uses the server's message from a structured detail", async () => {
+    const res = new Response(
+      JSON.stringify({ detail: { error_code: "AI_TOKEN_LIMIT", message: "You have used today's tokens." } }),
+      { status: 429 },
+    );
+    const err = await apiErrorFrom(res, "fallback");
+    expect(err.status).toBe(429);
+    expect(errorMessage(err, "x")).toBe("You have used today's tokens.");
+  });
+
+  it("uses a plain string detail, or the fallback", async () => {
+    expect((await apiErrorFrom(new Response(JSON.stringify({ detail: "Nope" }), { status: 403 }), "f")).message).toBe("Nope");
+    expect((await apiErrorFrom(new Response("not json", { status: 500 }), "f")).message).toBe("f");
+    expect(errorMessage(new Error("Failed to fetch"), "fallback")).toBe("fallback");
+  });
+});
+
+describe("apiErrorFrom edge cases", () => {
+  it("shows the first validation message of a 422", async () => {
+    const body = { detail: [{ loc: ["body", "password"], msg: "String should have at least 8 characters" }] };
+    const err = await apiErrorFrom(new Response(JSON.stringify(body), { status: 422 }), "f");
+    expect(err.message).toBe("String should have at least 8 characters");
+  });
+
+  it("gives a readable message for a rate limit without detail", async () => {
+    const res = new Response(JSON.stringify({ error: "Rate limit exceeded: 3 per 1 minute" }), { status: 429 });
+    expect((await apiErrorFrom(res, "f")).message).toBe("Too many attempts. Please wait a minute and try again.");
+  });
+
+  it("is used by the auth calls that bypass fetchWithAuth", async () => {
+    const { api } = await import("@/lib/api");
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ error: "Rate limit exceeded" }), { status: 429 }),
+    ));
+    await expect(api.auth.forgotPassword("a@b.c")).rejects.toMatchObject({ status: 429, message: expect.stringContaining("Too many") });
+    vi.unstubAllGlobals();
+  });
+});
+
+describe("token refresh", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    vi.restoreAllMocks();
+  });
+
+  it("sends the refresh token in the body, never in the URL", async () => {
+    const { api } = await import("@/lib/api");
+    localStorage.setItem("token", "expired-access");
+    localStorage.setItem("refresh_token", "my-refresh-token");
+
+    const json = (status: number, body: unknown) =>
+      new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(json(401, { detail: "expired" }))
+      .mockResolvedValueOnce(json(200, { access_token: "new-access", refresh_token: "new-refresh" }))
+      .mockResolvedValueOnce(json(200, { email: "a@b.c" }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(api.auth.me()).resolves.toEqual({ email: "a@b.c" });
+
+    const [refreshUrl, refreshInit] = fetchMock.mock.calls[1];
+    expect(refreshUrl).toBe(`${API_URL}/auth/refresh`);
+    expect(String(refreshUrl)).not.toContain("my-refresh-token");
+    expect(JSON.parse(refreshInit.body)).toEqual({ refresh_token: "my-refresh-token" });
+    expect(localStorage.getItem("token")).toBe("new-access");
+    vi.unstubAllGlobals();
   });
 });

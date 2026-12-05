@@ -7,26 +7,59 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy import desc
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.api import deps
 from app.core.config import settings
-from app.core.cache import cache
 from app.models.user import User
 from app.models.news import UserPreference
 from app.models.daily_cache import UserDailyCache
 from app.models.payment import AIUsageLog
 from app.services.ai_agents.graph import news_graph
+from app.services.analysis_cache import content_hash, get_analysis, save_analysis
+from app.services.ai_agents.llm_manager import LLMUnavailableError, llm_manager
+from app.services.ai_agents.prompts import (
+    MAX_CONTEXT_CHARS,
+    MAX_QUESTION_CHARS,
+    UNTRUSTED_DATA_RULES,
+    tagged,
+)
+from app.services.ai_agents.run_log import agent_run, metered_tokens
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.output_parsers import StrOutputParser
-from app.core.plan_checker import assert_deep_analysis_access, increment_deep_analysis_usage
+from app.core.plan_checker import (
+    assert_token_budget,
+    release_deep_analysis,
+    reserve_deep_analysis,
+)
 
 logger = logging.getLogger("app.api.ai")
 router = APIRouter()
 
-# A backslash inside an f-string expression is a SyntaxError before
-# Python 3.12, and CI and the Dockerfile run 3.11, so keep it in a constant.
-REPORT_HEADER = "**Deep Analysis Report**\\n\\n"
+REPORT_HEADER = "**Deep Analysis Report**\n\n"
+
+ASK_SYSTEM_PROMPT = """You are the AI news assistant for NewsAI.
+The <context> tags hold either the article the user selected or headlines from the user's own feed.
+The <question> tags hold the user's question.
+
+- If the context is a selected article, answer strictly from that article.
+- If the context is the user's feed, answer from it when it covers the question. Otherwise give a
+  short general answer and say the topic was not in their current feed.
+- Be clear and well structured. Use Markdown text formatting only."""
+
+
+def _report_markdown(data: dict) -> str:
+    """The analysis as Markdown, with real line breaks."""
+    score = data.get("bias_score")
+    tags = data.get("tags") or []
+    return (
+        f"**Summary**: {data.get('summary_short') or 'N/A'}\n\n"
+        f"**Sentiment**: {data.get('sentiment') or 'Neutral'}\n\n"
+        f"**Bias Analysis**: {data.get('bias_explanation') or 'N/A'}"
+        f" (Score: {'n/a' if score is None else score})\n\n"
+        f"**Detailed Summary**:\n{data.get('summary_detail') or 'N/A'}\n\n"
+        f"**Tags**: {', '.join(tags) if tags else 'None'}"
+    )
 
 class ArticleContext(BaseModel):
     id: str
@@ -47,29 +80,23 @@ async def process_article(
     if not article.content and not article.description:
         raise HTTPException(status_code=400, detail="Article content or description is required for analysis.")
 
-    await assert_deep_analysis_access(current_user, db)
+    # Taken now, so parallel requests cannot exceed the daily limit.
+    await reserve_deep_analysis(current_user, db)
 
-    # Check cache first — avoid re-analyzing the same article
-    cache_key = f"analysis:{article.id}"
-    cached_result = await cache.get(cache_key)
+    # Same title and text analysed before (by anyone): reuse the stored result.
+    cache_key = content_hash(article.title, article.content or article.description)
+    cached_result = await get_analysis(db, cache_key)
     if cached_result:
+        cached_result["id"] = article.id
         logger.info("Cache HIT for article %s", article.id)
-        # Still need to count usage even from cache
-        await increment_deep_analysis_usage(current_user, db)
-        await db.commit()
+        # A cached analysis still counts as one of today's analyses (reserved above).
 
         async def cached_stream():
             yield f"data: {json.dumps({'status': 'starting', 'message': 'Loading cached analysis...'})}\n\n"
             await asyncio.sleep(0.5)
             
             yield f"data: {json.dumps({'text': REPORT_HEADER})}\n\n"
-            report_body = (
-                f"**Summary**: {cached_result.get('summary_short', 'N/A')}\\n\\n"
-                f"**Sentiment**: {cached_result.get('sentiment', 'Neutral')}\\n"
-                f"**Bias Analysis**: {cached_result.get('bias_explanation', 'N/A')} (Score: {cached_result.get('bias_score', 0)})\\n\\n"
-                f"**Detailed Summary**:\\n{cached_result.get('summary_detail', 'N/A')}\\n\\n"
-                f"**Tags**: {', '.join(cached_result.get('tags', [])) if cached_result.get('tags') else 'None'}"
-            )
+            report_body = _report_markdown(cached_result)
             for word in report_body.split(" "):
                 yield f"data: {json.dumps({'text': word + ' '})}\n\n"
                 await asyncio.sleep(0.01)
@@ -88,22 +115,26 @@ async def process_article(
 
         yield f"data: {json.dumps({'status': 'starting', 'message': 'Initializing AI Agents...'})}\n\n"
 
+        settled = False  # True once the reservation is kept or given back
         try:
             accumulated_state = initial_state.copy()
-            async for chunk in news_graph.astream(initial_state):
-                for key, val in chunk.items():
-                    if isinstance(val, dict):
-                        accumulated_state.update(val)
+            degraded_steps: List[str] = []
+            async with agent_run("process", article_id=article.id):
+                async for chunk in news_graph.astream(initial_state):
+                    for key, val in chunk.items():
+                        if isinstance(val, dict):
+                            degraded_steps.extend(val.get("degraded") or [])
+                            accumulated_state.update(val)
 
-                    agent_name = key
-                    messages = {
-                        "collector": "Gathering and cleaning content...",
-                        "classifier": "Classifying topic and sentiment...",
-                        "summarizer": "Generating concise summaries...",
-                        "bias": "Analyzing political bias...",
-                    }
-                    msg = messages.get(agent_name, f"Processing {agent_name}...")
-                    yield f"data: {json.dumps({'status': 'progress', 'agent': agent_name, 'message': msg})}\n\n"
+                        agent_name = key
+                        messages = {
+                            "collector": "Gathering and cleaning content...",
+                            "classifier": "Classifying topic and sentiment...",
+                            "summarizer": "Generating concise summaries...",
+                            "bias": "Analyzing political bias...",
+                        }
+                        msg = messages.get(agent_name, f"Processing {agent_name}...")
+                        yield f"data: {json.dumps({'status': 'progress', 'agent': agent_name, 'message': msg})}\n\n"
 
             # Estimate tokens from accumulated output (~4 chars per token)
             estimated_tokens = sum(len(str(v)) for v in accumulated_state.values() if isinstance(v, str)) // 4
@@ -113,8 +144,11 @@ async def process_article(
                 tokens_used=max(estimated_tokens, 100)
             )
             db.add(log)
-            await increment_deep_analysis_usage(current_user, db)
             await db.commit()
+            # A partial result does not use up one of the user's daily analyses.
+            if degraded_steps:
+                await release_deep_analysis(current_user, db)
+            settled = True
 
             final_data = {
                 "id": article.id,
@@ -123,27 +157,30 @@ async def process_article(
                 "sentiment": accumulated_state.get("sentiment"),
                 "tags": accumulated_state.get("tags"),
                 "bias_score": accumulated_state.get("bias_score"),
-                "bias_explanation": accumulated_state.get("bias_explanation")
+                "bias_explanation": accumulated_state.get("bias_explanation"),
+                "degraded": bool(degraded_steps),
+                "degraded_steps": degraded_steps,
             }
 
-            # Cache the result for 24 hours (analyses don't go stale)
-            await cache.set(cache_key, final_data, ttl=86400)
-            logger.info("Cached analysis for article %s", article.id)
+            # Store complete results only; a partial one is retried next time.
+            if not degraded_steps:
+                await save_analysis(db, cache_key, {k: v for k, v in final_data.items() if k != "id"})
 
             yield f"data: {json.dumps({'status': 'progress', 'agent': 'reporter', 'message': 'Formatting report...'})}\n\n"
             
             # Optional UX: Stream the report text itself so frontend can show words appearing
             yield f"data: {json.dumps({'text': REPORT_HEADER})}\n\n"
             await asyncio.sleep(0.1)
-            
-            report_body = (
-                f"**Summary**: {final_data.get('summary_short', 'N/A')}\\n\\n"
-                f"**Sentiment**: {final_data.get('sentiment', 'Neutral')}\\n"
-                f"**Bias Analysis**: {final_data.get('bias_explanation', 'N/A')} (Score: {final_data.get('bias_score', 0)})\\n\\n"
-                f"**Detailed Summary**:\\n{final_data.get('summary_detail', 'N/A')}\\n\\n"
-                f"**Tags**: {', '.join(final_data.get('tags', [])) if final_data.get('tags') else 'None'}"
-            )
-            
+
+            if degraded_steps:
+                note = (
+                    f"**Partial analysis:** the {', '.join(degraded_steps)} step(s) could not run, "
+                    "so those parts are placeholders. This did not count toward your daily limit.\n\n"
+                )
+                yield f"data: {json.dumps({'text': note})}\n\n"
+
+            report_body = _report_markdown(final_data)
+
             for word in report_body.split(" "):
                 yield f"data: {json.dumps({'text': word + ' '})}\n\n"
                 await asyncio.sleep(0.01)
@@ -151,6 +188,11 @@ async def process_article(
             yield f"data: {json.dumps({'status': 'complete', 'article': final_data})}\n\n"
 
         except Exception as e:
+            if not settled:
+                try:
+                    await release_deep_analysis(current_user, db)
+                except Exception as release_error:
+                    logger.error("Could not release deep analysis: %s", type(release_error).__name__)
             status_code, detail = handle_ai_error(e)
             yield f"data: {json.dumps({'status': 'error', 'error_code': detail.get('error_code'), 'message': detail.get('message')})}\n\n"
 
@@ -158,9 +200,10 @@ async def process_article(
 
 
 class AskRequest(BaseModel):
-    question: str
-    article_id: Optional[str] = None
-    context: Optional[str] = ""
+    question: str = Field(..., min_length=1, max_length=MAX_QUESTION_CHARS)
+    article_id: Optional[str] = Field(None, max_length=128)
+    # The selected article's text; longer input is cut down in the prompt.
+    context: Optional[str] = Field("", max_length=100_000)
 
 @router.post("/ask")
 async def ask_ai(
@@ -170,6 +213,7 @@ async def ask_ai(
 ) -> Any:
     if current_user.plan_type == "free" and not current_user.is_premium:
          raise HTTPException(status_code=403, detail="Upgrade to Pro to use AI Q&A.")
+    await assert_token_budget(current_user, db)
 
     context_text = request.context
 
@@ -222,44 +266,22 @@ async def ask_ai(
                 desc = desc[:400] + "..."
             context_text += f"- Title: {title}\n  Summary: {desc}\n\n"
 
-    prompt = ChatPromptTemplate.from_template(
-        """You are a helpful and knowledgeable AI news assistant for NewsAI.
-You have access to the user's current news feed as context.
-
-When the user asks about news, current events, or general knowledge topics:
-- Answer based on the provided context if relevant articles exist.
-- If the context doesn't cover their exact question but you have general knowledge, provide a helpful answer and mention that the specific topic wasn't in their current feed.
-- Provide insightful, well-structured responses.
-
-When the user asks about a specific article they've selected:
-- Answer strictly based on the article's content.
-
-Context:
-{context}
-
-Question: {question}"""
-    )
+    prompt = ChatPromptTemplate.from_messages([
+        ("system", ASK_SYSTEM_PROMPT + "\n\n" + UNTRUSTED_DATA_RULES),
+        ("human", "{context}\n{question}"),
+    ])
+    prompt_input = {
+        "context": tagged("context", context_text, MAX_CONTEXT_CHARS),
+        "question": tagged("question", request.question, MAX_QUESTION_CHARS),
+    }
     
     async def ask_generator():
         try:
-            from app.services.ai_agents.llm_manager import llm_manager
-            
             full_content = ""
-            provider_name = "Unknown"
-            
-            async for chunk_type, chunk_data in llm_manager.stream_with_fallback(
-                prompt=prompt,
-                parser=StrOutputParser(),
-                input_data={"context": context_text, "question": request.question}
-            ):
-                if chunk_type == "provider":
-                    provider_name = chunk_data
-                elif chunk_type == "chunk":
-                    full_content += chunk_data
-                    yield f"data: {json.dumps({'text': chunk_data})}\n\n"
-            
-            # Final event to indicate end of stream
-            logger.info(f"AI Ask fulfilled with {provider_name}")
+            async with agent_run("ask", article_id=request.article_id) as run:
+                async for text in llm_manager.stream_text(prompt, prompt_input, node="ask"):
+                    full_content += text
+                    yield f"data: {json.dumps({'text': text})}\n\n"
             
             try:
                 from app.models.payment import AIUsageLog
@@ -268,7 +290,7 @@ Question: {question}"""
                     log = AIUsageLog(
                         user_id=current_user.id,
                         action="ask_ai",
-                        tokens_used=max(len(full_content) // 4, 10)
+                        tokens_used=metered_tokens(run, full_content)
                     )
                     session.add(log)
                     await session.commit()
@@ -283,43 +305,6 @@ Question: {question}"""
 
     return StreamingResponse(ask_generator(), media_type="text/event-stream")
 
-
-@router.post("/compare")
-async def compare_articles(
-    articles: List[str] = Body(...),
-    db: AsyncSession = Depends(deps.get_db),
-    current_user: User = Depends(deps.get_current_premium_user)
-) -> Any:
-    if len(articles) < 2:
-        raise HTTPException(status_code=400, detail="Need at least 2 articles to compare")
-
-    combined_text = "\n\n--- Next Article ---\n\n".join(articles)
-
-    prompt = ChatPromptTemplate.from_template(
-        "Compare and contrast the following articles. Highlight key differences and similarities.\n\n{text}"
-    )
-
-    try:
-        from app.services.ai_agents.llm_manager import llm_manager
-        comparison = await llm_manager.invoke_with_fallback(
-            prompt,
-            StrOutputParser(),
-            {"text": combined_text}
-        )
-    except Exception as e:
-         status_code, detail = handle_ai_error(e)
-         raise HTTPException(status_code=status_code, detail=detail)
-
-    estimated_tokens = len(comparison) // 4
-    log = AIUsageLog(
-        user_id=current_user.id,
-        action="compare",
-        tokens_used=max(estimated_tokens, 100)
-    )
-    db.add(log)
-    await db.commit()
-
-    return {"comparison": comparison}
 
 @router.post("/feed/summary")
 async def summarize_feed(
@@ -373,6 +358,8 @@ async def summarize_feed(
         
         return StreamingResponse(mock_generator(), media_type="text/event-stream")
 
+    await assert_token_budget(current_user, db)
+
     from app.services.providers.aggregator import news_aggregator
 
     prefs = await db.execute(select(UserPreference).where(UserPreference.user_id == current_user.id))
@@ -388,31 +375,25 @@ async def summarize_feed(
         if not articles:
             return {"summary": "No news in your feed yet. Try refreshing your feed first."}
 
-        combined_content = "\n\n".join([f"Title: {a.title}\nSummary: {a.description}" for a in articles[:6]])
+        headlines = "\n\n".join(f"Title: {a.title}\nSummary: {a.description}" for a in articles[:6])
+        combined_content = tagged("news", headlines, MAX_CONTEXT_CHARS)
 
-        prompt = ChatPromptTemplate.from_template(
-            "Summarize the following latest news highlights into a single cohesive daily briefing paragraph (3-5 sentences).\n\nNews:\n{news}"
-        )
+        prompt = ChatPromptTemplate.from_messages([
+            ("system",
+             "Summarize the latest news highlights in the <news> tags into a single cohesive "
+             "daily briefing paragraph (3-5 sentences).\n\n" + UNTRUSTED_DATA_RULES),
+            ("human", "{news}"),
+        ])
 
         async def summary_generator():
             try:
-                from app.services.ai_agents.llm_manager import llm_manager
-                
                 full_summary = ""
-                provider_name = "Unknown"
-                
-                async for chunk_type, chunk_data in llm_manager.stream_with_fallback(
-                    prompt=prompt,
-                    parser=StrOutputParser(),
-                    input_data={"news": combined_content}
-                ):
-                    if chunk_type == "provider":
-                        provider_name = chunk_data
-                    elif chunk_type == "chunk":
-                        full_summary += chunk_data
-                        yield f"data: {json.dumps({'text': chunk_data})}\n\n"
-                
-                logger.info(f"Feed summary fulfilled with {provider_name}")
+                async with agent_run("feed_summary") as run:
+                    async for text in llm_manager.stream_text(
+                        prompt, {"news": combined_content}, node="feed_summary"
+                    ):
+                        full_summary += text
+                        yield f"data: {json.dumps({'text': text})}\n\n"
                 
                 try:
                     from app.models.payment import AIUsageLog
@@ -421,7 +402,7 @@ async def summarize_feed(
                         log = AIUsageLog(
                             user_id=current_user.id,
                             action="feed_summary",
-                            tokens_used=max(len(full_summary) // 4, 10)
+                            tokens_used=metered_tokens(run, full_summary)
                         )
                         session.add(log)
                         
@@ -468,6 +449,14 @@ async def _update_daily_cache(db: AsyncSession, user: User, data: dict):
     await db.commit()
 
 def handle_ai_error(e: Exception) -> tuple[int, dict]:
+    if isinstance(e, LLMUnavailableError):
+        if e.code == "rate_limited":
+            return 429, {"error_code": "AI_RATE_LIMIT", "message": "AI limit reached. Please try again later."}
+        if e.code in ("timeout", "budget_exhausted"):
+            return 504, {"error_code": "AI_TIMEOUT", "message": "AI request timed out. Please try again."}
+        if e.code == "safety_block":
+            return 400, {"error_code": "AI_SAFETY_FILTER", "message": "Content flagged by safety filters."}
+        return 503, {"error_code": "AI_SERVICE_ERROR", "message": "The AI service is unavailable. Please try again."}
     msg = str(e)
     if "quota" in msg.lower() or "429" in msg or "resourceexhausted" in msg.lower():
         return 429, {
@@ -484,7 +473,9 @@ def handle_ai_error(e: Exception) -> tuple[int, dict]:
             "error_code": "AI_SAFETY_FILTER",
             "message": "Content flagged by safety filters."
          }
+    # Never echo the exception: it can carry provider URLs, request ids or internals.
+    logger.error("AI request failed: %s", type(e).__name__)
     return 503, {
         "error_code": "AI_SERVICE_ERROR",
-        "message": f"AI Error: {msg}"
+        "message": "The AI service is unavailable. Please try again."
     }

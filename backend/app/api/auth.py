@@ -1,8 +1,10 @@
 from datetime import datetime, timedelta
-from typing import Any
-from fastapi import APIRouter, Depends, HTTPException, status, Body, BackgroundTasks
+from typing import Any, Optional
+from fastapi import APIRouter, Depends, HTTPException, status, Body, BackgroundTasks, Query
 from fastapi.security import OAuth2PasswordRequestForm
+from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import func
 from sqlalchemy.future import select
 
 from app.api import deps
@@ -10,14 +12,31 @@ from app.core import security
 from app.core.config import settings
 from app.core.email import EmailService
 from app.models.user import User
-from app.schemas.user import Token, UserCreate, User as UserSchema
-import secrets
+from app.schemas.user import (
+    PASSWORD_MAX_LENGTH,
+    PASSWORD_MIN_LENGTH,
+    Token,
+    User as UserSchema,
+    UserCreate,
+)
 from datetime import timezone
 from fastapi import Request
 from app.core.rate_limit import limiter
 
 
 router = APIRouter()
+
+# Endpoints that send an e-mail: each one costs Resend quota and can be aimed at
+# anyone's inbox, so they get a much lower per-IP limit than the API default.
+EMAIL_RATE_LIMIT = "3/minute"
+def normalize_email(email: str) -> str:
+    """One account per address, however it is capitalised."""
+    return email.strip().lower()
+
+
+# The lifetimes the e-mails promise.
+VERIFICATION_LINK_LIFETIME = timedelta(hours=24)
+RESET_LINK_LIFETIME = timedelta(hours=1)
 
 @router.get("/feature-flags")
 async def get_feature_flags() -> Any:
@@ -40,20 +59,25 @@ async def verify_email(
     if not settings.ENABLE_EMAIL_VERIFICATION:
         raise HTTPException(status_code=400, detail="Email verification is disabled")
 
-    result = await db.execute(select(User).where(User.verification_token == token))
+    result = await db.execute(select(User).where(User.verification_token == security.hash_token(token)))
     user = result.scalars().first()
 
     if not user:
         raise HTTPException(status_code=400, detail="Invalid verification token")
+    if user.verification_expires and datetime.now(timezone.utc) > user.verification_expires:
+        raise HTTPException(status_code=400, detail="Verification link expired. Request a new one.")
 
     user.is_verified = True
     user.verification_token = None
+    user.verification_expires = None
     db.add(user)
     await db.commit()
     return {"message": "Email verified successfully"}
 
 @router.post("/resend-verification")
+@limiter.limit(EMAIL_RATE_LIMIT)
 async def resend_verification(
+    request: Request,
     current_user: User = Depends(deps.get_current_active_user),
     background_tasks: BackgroundTasks = BackgroundTasks(),
     db: AsyncSession = Depends(deps.get_db)
@@ -67,9 +91,8 @@ async def resend_verification(
     if current_user.is_verified:
         return {"message": "Email already verified"}
 
-    # Generate new token
-    verification_token = secrets.token_urlsafe(32)
-    current_user.verification_token = verification_token
+    verification_token, current_user.verification_token = security.new_email_token()
+    current_user.verification_expires = datetime.now(timezone.utc) + VERIFICATION_LINK_LIFETIME
     db.add(current_user)
     await db.commit()
 
@@ -77,7 +100,9 @@ async def resend_verification(
     return {"message": "Verification email sent"}
 
 @router.post("/forgot-password")
+@limiter.limit(EMAIL_RATE_LIMIT)
 async def forgot_password(
+    request: Request,
     email: str = Body(..., embed=True),
     background_tasks: BackgroundTasks = BackgroundTasks(),
     db: AsyncSession = Depends(deps.get_db)
@@ -88,13 +113,12 @@ async def forgot_password(
     if not settings.ENABLE_FORGOT_PASSWORD:
         raise HTTPException(status_code=400, detail="Forgot password feature is disabled")
 
-    result = await db.execute(select(User).where(User.email == email))
+    result = await db.execute(select(User).where(func.lower(User.email) == normalize_email(email)))
     user = result.scalars().first()
 
     if user:
-        token = secrets.token_urlsafe(32)
-        user.reset_password_token = token
-        user.reset_password_expires = datetime.now() + timedelta(hours=1)
+        token, user.reset_password_token = security.new_email_token()
+        user.reset_password_expires = datetime.now(timezone.utc) + RESET_LINK_LIFETIME
         db.add(user)
         await db.commit()
 
@@ -106,7 +130,7 @@ async def forgot_password(
 @router.post("/reset-password")
 async def reset_password(
     token: str = Body(...),
-    new_password: str = Body(...),
+    new_password: str = Body(..., min_length=PASSWORD_MIN_LENGTH, max_length=PASSWORD_MAX_LENGTH),
     db: AsyncSession = Depends(deps.get_db)
 ) -> Any:
     """
@@ -115,14 +139,14 @@ async def reset_password(
     if not settings.ENABLE_FORGOT_PASSWORD:
         raise HTTPException(status_code=400, detail="Forgot password feature is disabled")
 
-    result = await db.execute(select(User).where(User.reset_password_token == token))
+    result = await db.execute(select(User).where(User.reset_password_token == security.hash_token(token)))
     user = result.scalars().first()
 
     if not user:
         raise HTTPException(status_code=400, detail="Invalid or expired token")
 
-    if user.reset_password_expires and datetime.now(user.reset_password_expires.tzinfo) > user.reset_password_expires:
-         raise HTTPException(status_code=400, detail="Token expired")
+    if user.reset_password_expires and datetime.now(timezone.utc) > user.reset_password_expires:
+        raise HTTPException(status_code=400, detail="Token expired")
 
     user.hashed_password = security.get_password_hash(new_password)
     user.reset_password_token = None
@@ -142,7 +166,7 @@ async def login_access_token(
     """
     OAuth2 compatible token login, get an access token for future requests
     """
-    result = await db.execute(select(User).where(User.email == form_data.username))
+    result = await db.execute(select(User).where(func.lower(User.email) == normalize_email(form_data.username)))
     user = result.scalars().first()
 
     if not user or not security.verify_password(form_data.password, user.hashed_password):
@@ -159,15 +183,26 @@ async def login_access_token(
         "refresh_token": security.create_refresh_token(user.id)
     }
 
+class RefreshRequest(BaseModel):
+    refresh_token: str
+
+
 @router.post("/refresh", response_model=Token)
 async def refresh_token(
-    refresh_token: str,
+    body: Optional[RefreshRequest] = Body(None),
+    refresh_token: Optional[str] = Query(
+        None, deprecated=True, description="Old clients only: send it in the JSON body instead."
+    ),
     db: AsyncSession = Depends(deps.get_db),
 ) -> Any:
     """
-    Refresh access token
+    Refresh access token. The token goes in the JSON body; a query parameter
+    ends up in access logs and proxies, so it is accepted only for old clients.
     """
     from jose import jwt, JWTError
+    refresh_token = body.refresh_token if body else refresh_token
+    if not refresh_token:
+        raise HTTPException(status_code=422, detail="refresh_token is required")
     try:
         payload = jwt.decode(
             refresh_token, settings.SECRET_KEY, algorithms=[security.ALGORITHM]
@@ -211,7 +246,8 @@ async def register(
     """
     Create new user without the need to be logged in
     """
-    result = await db.execute(select(User).where(User.email == user_in.email))
+    email = normalize_email(user_in.email)
+    result = await db.execute(select(User).where(func.lower(User.email) == email))
     user = result.scalars().first()
     if user:
         raise HTTPException(
@@ -219,7 +255,7 @@ async def register(
             detail="The user with this username already exists in the system",
         )
 
-    verification_token = secrets.token_urlsafe(32)
+    verification_token, verification_hash = security.new_email_token()
 
     # Initialize logic for 3-Day Free Trial
     now = datetime.now(timezone.utc)
@@ -227,10 +263,11 @@ async def register(
     trial_end = now + timedelta(days=trial_days)
 
     user = User(
-        email=user_in.email,
+        email=email,
         hashed_password=security.get_password_hash(user_in.password),
         full_name=user_in.full_name,
-        verification_token=verification_token,
+        verification_token=verification_hash,
+        verification_expires=now + VERIFICATION_LINK_LIFETIME,
         is_verified=not settings.ENABLE_EMAIL_VERIFICATION, # Auto-verify if disabled
 
 
@@ -276,15 +313,19 @@ async def read_users_me(
 async def update_user_me(
     *,
     db: AsyncSession = Depends(deps.get_db),
-    password: str = Body(None),
+    password: Optional[str] = Body(None, min_length=PASSWORD_MIN_LENGTH, max_length=PASSWORD_MAX_LENGTH),
+    current_password: Optional[str] = Body(None, max_length=PASSWORD_MAX_LENGTH),
     full_name: str = Body(None),
     current_user: User = Depends(deps.get_current_active_user),
 ) -> Any:
     """
-    Update own user (full_name, password).
+    Update own user (full_name, password). A new password needs the current one,
+    so a stolen access token alone cannot take over the account.
     """
     user_in = {}
     if password is not None:
+        if not current_password or not security.verify_password(current_password, current_user.hashed_password):
+            raise HTTPException(status_code=400, detail="Current password is incorrect")
         user_in["password"] = password
     if full_name is not None:
         user_in["full_name"] = full_name
@@ -314,7 +355,12 @@ async def read_user_usage(
     from sqlalchemy import func
     from app.models.payment import AIUsageLog
     from datetime import datetime, timedelta, timezone
-    from app.core.plan_checker import check_trial_expiration, _get_deep_analysis_limit
+    from app.core.plan_checker import (
+        _get_deep_analysis_limit,
+        check_trial_expiration,
+        daily_token_limit,
+        tokens_used_today,
+    )
 
     # Ensure trial status is up to date
     current_user = await check_trial_expiration(current_user, db)
@@ -327,14 +373,8 @@ async def read_user_usage(
     )
     total_tokens = result.scalar() or 0
 
-    # Daily tokens (last 24h)
-    yesterday = datetime.utcnow() - timedelta(days=1)
-    result_daily = await db.execute(
-        select(func.sum(AIUsageLog.tokens_used))
-        .where(AIUsageLog.user_id == current_user.id)
-        .where(AIUsageLog.created_at >= yesterday)
-    )
-    daily_tokens = result_daily.scalar() or 0
+    # Today's tokens (since midnight UTC, the same window the limit uses)
+    daily_tokens = await tokens_used_today(current_user, db)
 
     # Request count (total interactions)
     result_count = await db.execute(
@@ -344,13 +384,7 @@ async def read_user_usage(
 
     today = datetime.now(timezone.utc).date()
 
-    # Token limits per plan
-    if plan == "pro":
-        limit_daily = 10000
-    elif plan == "trial":
-        limit_daily = 10000
-    else:
-        limit_daily = 1000
+    limit_daily = daily_token_limit(plan)
 
     # News/summary refresh availability
     if plan == "pro":

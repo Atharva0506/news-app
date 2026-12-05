@@ -62,3 +62,9 @@ __pycache__/
 *.pyc
 *.pyo
 
+
+# MCP server
+mcp-server/*.egg-info/
+mcp-server/.venv/
+mcp-server/.pytest_cache/
+mcp-server/.ruff_cache/
