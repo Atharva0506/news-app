@@ -138,7 +138,10 @@ async def generate_daily_for_user(user_id: uuid.UUID, db: AsyncSession, force_re
         )
         db.add(cache_entry)
 
-    user.last_news_refresh_date = datetime.now(timezone.utc)
+    # Only a refresh the user asked for counts toward the free plan's one a day;
+    # rebuilding an expired feed or the first feed after onboarding does not.
+    if force_refresh:
+        user.last_news_refresh_date = datetime.now(timezone.utc)
     db.add(user)
     await db.commit()
 
