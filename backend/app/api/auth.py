@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, status, Body, BackgroundT
 from fastapi.security import OAuth2PasswordRequestForm
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import func
 from sqlalchemy.future import select
 
 from app.api import deps
@@ -28,6 +29,11 @@ router = APIRouter()
 # Endpoints that send an e-mail: each one costs Resend quota and can be aimed at
 # anyone's inbox, so they get a much lower per-IP limit than the API default.
 EMAIL_RATE_LIMIT = "3/minute"
+def normalize_email(email: str) -> str:
+    """One account per address, however it is capitalised."""
+    return email.strip().lower()
+
+
 # The lifetimes the e-mails promise.
 VERIFICATION_LINK_LIFETIME = timedelta(hours=24)
 RESET_LINK_LIFETIME = timedelta(hours=1)
@@ -107,7 +113,7 @@ async def forgot_password(
     if not settings.ENABLE_FORGOT_PASSWORD:
         raise HTTPException(status_code=400, detail="Forgot password feature is disabled")
 
-    result = await db.execute(select(User).where(User.email == email))
+    result = await db.execute(select(User).where(func.lower(User.email) == normalize_email(email)))
     user = result.scalars().first()
 
     if user:
@@ -160,7 +166,7 @@ async def login_access_token(
     """
     OAuth2 compatible token login, get an access token for future requests
     """
-    result = await db.execute(select(User).where(User.email == form_data.username))
+    result = await db.execute(select(User).where(func.lower(User.email) == normalize_email(form_data.username)))
     user = result.scalars().first()
 
     if not user or not security.verify_password(form_data.password, user.hashed_password):
@@ -240,7 +246,8 @@ async def register(
     """
     Create new user without the need to be logged in
     """
-    result = await db.execute(select(User).where(User.email == user_in.email))
+    email = normalize_email(user_in.email)
+    result = await db.execute(select(User).where(func.lower(User.email) == email))
     user = result.scalars().first()
     if user:
         raise HTTPException(
@@ -256,7 +263,7 @@ async def register(
     trial_end = now + timedelta(days=trial_days)
 
     user = User(
-        email=user_in.email,
+        email=email,
         hashed_password=security.get_password_hash(user_in.password),
         full_name=user_in.full_name,
         verification_token=verification_hash,

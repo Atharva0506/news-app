@@ -151,3 +151,16 @@ async def test_forgot_password_does_not_reveal_whether_an_account_exists(client,
     assert known.status_code == unknown.status_code == 200
     assert known.json() == unknown.json()
     assert len(mailbox["reset"]) == 1
+
+
+async def test_email_addresses_are_case_insensitive(client, mailbox):
+    local = f"Case_{uuid.uuid4().hex[:8]}"
+    user = await _register(client, f"{local}@Example.com")
+    assert user["email"] == f"{local.lower()}@example.com"
+
+    dup = await client.post(f"{API}/auth/register", json={"email": f"{local.upper()}@EXAMPLE.COM",
+                                                         "password": "password123", "full_name": "T"})
+    assert dup.status_code == 400
+    assert (await _login(client, f"  {local.upper()}@example.com ", "password123")).status_code == 200
+    await client.post(f"{API}/auth/forgot-password", json={"email": f"{local.upper()}@example.com"})
+    assert mailbox["reset"][-1][0] == f"{local.lower()}@example.com"
