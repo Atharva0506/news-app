@@ -57,8 +57,7 @@ async def test_ai_features(client: AsyncClient, db):
 
     await set_plan(db, email, "free")  # signup starts a trial; this checks the free-plan gate
 
-    # Test Ask AI (Free User -> Forbidden or Not Premium msg? Logic says generic verify then check logic)
-    # The endpoint relies on `deps.get_current_premium_user` which raises 400 or 403.
+    # Free users cannot use Ask AI.
     ask_payload = {"question": "What is AI?"}
     res = await client.post("/api/v1/ai/ask", json=ask_payload, headers=headers)
     assert res.status_code in [400, 403]
